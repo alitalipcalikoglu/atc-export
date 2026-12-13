@@ -18,7 +18,7 @@ test('worker: CSV export streamed into a private media file, progress, e-mail, d
   assert.equal(done.rows, 7);
   const file = up.state.files.get(done.file_id);
   assert.ok(file);
-  assert.match(file.name, /^auth-export-\d{4}-\d{2}-\d{2}-[0-9a-f]{6}\.csv$/);
+  assert.match(file.name, /^auth-export-\d{4}-\d{2}-\d{2}-exp_[0-9a-z]+\.csv$/, 'the whole job id: no same-day collisions');
   assert.equal(done.bytes, Buffer.byteLength(file.body));
   const lines = file.body.split('\r\n');
   assert.equal(lines[0], 'id,email,name,status,emailVerified,emailVerifiedAt,lockedUntil,passwordChangedAt,createdAt,updatedAt');
@@ -215,4 +215,31 @@ test('worker: a missing spool file restarts the export; purge removes orphan spo
   writeFileSync(join(config.worker.spoolDir, 'gone.csv'), 'x');
   await worker.purge(now);
   assert.deepEqual(readdirSync(config.worker.spoolDir), []);
+});
+
+test('worker: a job still running here is not claimed again after its lease expired; programming errors do not burn attempts', async () => {
+  const { service, worker, jobs } = testSystem(up.url, { WORKER_LEASE_MS: '1000' });
+  const j = service.create({ source: 'atc-auth', format: 'csv' }, 'console');
+  const now = Date.now();
+  const [claimed] = jobs.claim(now, 1, 1_000);
+  assert.equal(claimed.id, j.id);
+  const controller = new AbortController();
+  worker.inFlight.set(j.id, { controller, done: Promise.resolve() });
+  await worker.tick(now + 1_500); // lease expired while "running" here: reclaimed to queued, but not claimed by this process
+  assert.equal(jobs.get(j.id)?.status, 'queued', 'requeued by the expiry sweep');
+  assert.equal(jobs.get(j.id)?.owner_token, null, 'no second execution took it');
+  assert.equal(worker.inFlight.get(j.id)?.controller, controller, 'the in-flight entry was not overwritten');
+  assert.equal(jobs.claim(now + 1_500, 5, 1_000, [j.id]).length, 0, 'the store honours the exclusion');
+  worker.inFlight.delete(j.id);
+  await worker.tick(now + 2_000);
+  assert.equal(jobs.get(j.id)?.status, 'succeeded', 'claimed afresh once the old run is gone');
+
+  const k = service.create({ source: 'atc-auth', format: 'csv' }, 'console');
+  const src = worker.sources.get('atc-auth');
+  const pages = src.pages.bind(src);
+  src.pages = () => { throw new TypeError("Cannot read properties of undefined (reading 'items')"); };
+  await worker.tick(Date.now() + 3_000);
+  src.pages = pages;
+  const failed = /** @type {any} */ (jobs.get(k.id));
+  assert.deepEqual([failed.status, failed.attempts, failed.error_code], ['failed', 1, 'UPSTREAM_ERROR'], 'a TypeError fails at once instead of retrying');
 });

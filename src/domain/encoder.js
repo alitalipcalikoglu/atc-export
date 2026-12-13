@@ -2,10 +2,10 @@
 export class Encoder {
   /**
    * String cells matching this are prefixed with `'` so spreadsheets never evaluate them: a
-   * formula sign after optional leading whitespace, or a leading tab/CR. Tested on the cleaned
+   * formula sign (`=`, `+`, `-`, `@`, or the DDE pipe `|`) after optional leading whitespace, or a leading tab/CR. Tested on the cleaned
    * string, so a control character cannot hide the sign.
    */
-  static FORMULA = /^(\s*[=+\-@]|[\t\r])/;
+  static FORMULA = /^(\s*[=+\-@|]|[\t\r])/;
   // eslint-disable-next-line no-control-regex
   static CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 

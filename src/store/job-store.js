@@ -99,10 +99,11 @@ export class JobStore {
    * @param {number} now @param {number} limit @param {number} leaseMs
    * @returns {JobRow[]}
    */
-  claim(now, limit, leaseMs) {
+  claim(now, limit, leaseMs, exclude = /** @type {string[]} */ ([])) {
     if (limit <= 0) return [];
     return this.db.transaction(() => {
-      const ids = /** @type {{ id: string }[]} */ (this.stmt.due.all(now, limit));
+      const skip = new Set(exclude);
+      const ids = /** @type {{ id: string }[]} */ (this.stmt.due.all(now, limit + skip.size)).filter((r) => !skip.has(r.id)).slice(0, limit);
       /** @type {JobRow[]} */
       const out = [];
       for (const { id } of ids) {

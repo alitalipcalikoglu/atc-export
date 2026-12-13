@@ -19,6 +19,7 @@ test('Encoder: RFC 4180 quoting, formula-injection guard, types, control charact
   assert.equal(Encoder.cell(' padded'), '" padded"');
   for (const s of ['=SUM(A1)', '+1', '-1', '@cmd', '\tx']) assert.equal(Encoder.cell(s).replace(/^"/, '')[0], "'", s);
   assert.equal(Encoder.cell('=1,2'), '"\'=1,2"');
+  assert.equal(Encoder.cell('|cmd'), "'|cmd", 'the DDE pipe is a formula sign too');
   assert.equal(Encoder.cell(-5), '-5', 'numbers are data, not formulas');
   assert.equal(Encoder.cell(true), 'true');
   assert.equal(Encoder.cell(null), '');

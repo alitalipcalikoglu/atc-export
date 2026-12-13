@@ -16,6 +16,8 @@ The file is a **private** atc-media file; the URL is signed by media and valid f
 ecurl -X DELETE $EXPORT/v1/exports/exp_mv7nhnir3b3cab534a3d9f1e     # 204
 ```
 
+The job row goes first (a running job must be cancelled before; `409 INVALID_STATE` otherwise), then the media file; a file whose removal fails is logged, never left as a dangling job. The file in atc-media is named `<source>-export-<date>-<job id>.<format>`, unique per job.
+
 The media file is deleted first, then the job. A running job must be cancelled first (`409 INVALID_STATE`). When media cannot be reached the delete fails with `502 MEDIA_ERROR` and the job stays, so no file is ever orphaned silently.
 
 ## Pitfalls

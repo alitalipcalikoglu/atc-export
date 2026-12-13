@@ -26,7 +26,7 @@ export class Application {
     this.sources = SourceRegistry.fromConfig(config.sources, { timeoutMs: w.upstreamTimeoutMs, retries: w.requestRetries });
     this.media = new MediaClient(http('atc-media', config.media));
     this.notifier = new Notifier(config.notify ? http('atc-notify', config.notify) : null, config.appName);
-    this.service = new ExportService({ jobs: this.jobs, sources: this.sources, media: this.media, notifier: this.notifier, options: w, limits: config.limits });
+    this.service = new ExportService({ jobs: this.jobs, sources: this.sources, media: this.media, notifier: this.notifier, options: w, limits: config.limits, log: /** @type {any} */ (console) });
     /** @type {Worker|null} */
     this.worker = null;
     /** @type {import('fastify').FastifyInstance|null} */

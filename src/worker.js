@@ -112,7 +112,10 @@ export class Worker {
     if (reclaimed.length) this.log.warn({ jobs: reclaimed }, 'reclaimed export jobs with an expired lease');
     if (now - this.lastMaintenance >= Worker.MAINTENANCE_INTERVAL_MS) { this.lastMaintenance = now; void this.purge(now); }
     if (!this.claiming) return;
-    for (const job of this.jobs.claim(now, this.options.concurrency - this.inFlight.size, this.options.leaseMs)) {
+    // A job still running here is never claimed again by this process, even after its lease expired
+    // (an event-loop stall): two executions would share one spool file. The fenced old run ends on
+    // its next heartbeat and the job is claimed afresh on a later pass.
+    for (const job of this.jobs.claim(now, this.options.concurrency - this.inFlight.size, this.options.leaseMs, [...this.inFlight.keys()])) {
       const controller = new AbortController();
       const done = this.#execute(job, controller).finally(() => this.inFlight.delete(job.id));
       this.inFlight.set(job.id, { controller, done });
@@ -213,7 +216,7 @@ export class Worker {
         if (this.#finish(job, token, () => this.jobs.succeed(job.id, token, { rows: 0, bytes: 0, fileId: null, fileName: null }, this.now()), 'succeeded', progress)) await cleanup();
         return;
       }
-      const fileName = `${job.source.replace(/^atc-/, '')}-export-${new Date(job.created_at).toISOString().slice(0, 10)}-${job.id.slice(-6)}.${job.format}`;
+      const fileName = `${job.source.replace(/^atc-/, '')}-export-${new Date(job.created_at).toISOString().slice(0, 10)}-${job.id}.${job.format}`;
       const stream = /** @type {AsyncIterable<Uint8Array>} */ (/** @type {unknown} */ (createReadStream(path, { highWaterMark: Worker.CHUNK_BYTES })));
       const file = await this.media.upload(stream, fileName, signal, this.options.uploadTimeoutMs);
       const result = { rows: progress.rows, bytes: progress.bytes, fileId: file.id, fileName: file.name };
@@ -234,7 +237,10 @@ export class Worker {
       if (reason === 'shutdown') { this.jobs.release(job.id, token, now); return; }
       if (reason === 'lease') { this.log.warn({ job: job.id }, 'lease lost; another worker owns this export now'); return; }
       if (reason === 'cancel') { if (this.#finish(job, token, () => this.jobs.cancelled(job.id, token, progress, now), 'cancelled', progress)) await cleanup(); return; }
-      const e = err instanceof ExportError ? err : new ExportError('UPSTREAM_ERROR', err instanceof Error ? err.message : String(err), { transient: true });
+      // A programming error (TypeError, SyntaxError, …) will not heal by itself: retrying it would only
+      // burn every attempt. Anything else unknown is treated as a transient upstream problem.
+      const programming = err instanceof TypeError || err instanceof SyntaxError || err instanceof RangeError || err instanceof ReferenceError;
+      const e = err instanceof ExportError ? err : new ExportError('UPSTREAM_ERROR', err instanceof Error ? err.message : String(err), { transient: !programming });
       if (e.transient && job.attempts < job.max_attempts) {
         this.jobs.requeue(job.id, token, now + Worker.retryDelayMs(job.attempts), { code: e.code, message: e.message }, now);
         this.counters.retried++;

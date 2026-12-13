@@ -15,8 +15,10 @@ export class ExportService {
    * @param {import('../types.js').WorkerOptions} deps.options
    * @param {import('../types.js').Limits} deps.limits
    * @param {() => number} [deps.now]
+   * @param {{ warn: (o: object, m: string) => void }} [deps.log]
    */
-  constructor({ jobs, sources, media, notifier, options, limits, now = Date.now }) {
+  constructor({ jobs, sources, media, notifier, options, limits, now = Date.now, log = { warn() {} } }) {
+    this.log = log;
     this.jobs = jobs;
     this.sources = sources;
     this.media = media;
@@ -61,12 +63,17 @@ export class ExportService {
     return this.get(id);
   }
 
-  /** Removes the media file first, then the job. A running job must be cancelled first. @param {string} id */
+  /**
+   * Removes the job row (guarded: a job that started running meanwhile is left alone), then its media
+   * file. The row goes first so that a worker claiming the job in the same instant cannot upload into a
+   * job that is being deleted; a file whose removal then fails is logged, never a dangling job.
+   * @param {string} id
+   */
   async delete(id) {
     const j = this.get(id);
     if (j.status === 'running') throw new ExportError('INVALID_STATE', 'cancel the running export before deleting it');
-    if (j.file_id) await this.media.delete(j.file_id);
     if (!this.jobs.delete(id)) throw new ExportError('INVALID_STATE', 'the export started running; cancel it first');
+    if (j.file_id) await this.media.delete(j.file_id).catch((err) => this.log.warn({ err, job: id, fileId: j.file_id }, 'export deleted but its media file could not be removed'));
   }
 
   /** Short-lived signed URL of the export file. @param {string} id */

@@ -34,6 +34,9 @@ export class AuditEventsSource extends Source {
   /** One streamed response, no pages: an interrupted export of audit events starts over. */
   get resumable() { return false; }
 
+  /** Longest NDJSON line accepted from atc-audit (an event is a few KiB). */
+  static MAX_LINE_CHARS = 1_048_576;
+
   /**
    * Streams NDJSON line by line; never holds more than one network chunk plus one partial line.
    * @param {Record<string, string>} filters
@@ -46,6 +49,8 @@ export class AuditEventsSource extends Source {
     let rest = '';
     for await (const chunk of /** @type {AsyncIterable<Uint8Array>} */ (/** @type {unknown} */ (res.body))) {
       rest += decoder.decode(chunk, { stream: true });
+      // A line that never ends would otherwise grow without bound; no audit event is anywhere near this.
+      if (rest.length > AuditEventsSource.MAX_LINE_CHARS) throw new ExportError('UPSTREAM_ERROR', `atc-audit sent an NDJSON line over ${AuditEventsSource.MAX_LINE_CHARS} characters`, { transient: false });
       let nl;
       while ((nl = rest.indexOf('\n')) >= 0) {
         const line = rest.slice(0, nl).trim();
