@@ -114,3 +114,19 @@ test('API: personal-data sources (notify recipients, suppressions) need an admin
   assert.equal((await app.inject({ method: 'POST', url: '/v1/exports', headers: bearer(ADMIN_KEY), payload: { source: 'atc-notify-suppressions', format: 'csv' } })).statusCode, 202);
   assert.equal((await app.inject({ method: 'POST', url: '/v1/exports', headers: bearer(WRITE_KEY), payload: { source: 'atc-auth', format: 'csv' } })).statusCode, 202, 'other sources are unchanged');
 });
+
+test('contract: csv options are stored and echoed; they need format csv; the role check runs before body validation', async (t) => {
+  const { app } = await buildApp(up.url);
+  t.after(() => app.close());
+  const h = bearer(RW_KEY);
+  const res = await app.inject({ method: 'POST', url: '/v1/exports', headers: h, payload: { source: 'atc-auth', format: 'csv', csv: { delimiter: ';', bom: true } } });
+  assert.equal(res.statusCode, 202, res.body);
+  assert.deepEqual(json(res).export.csv, { delimiter: ';', bom: true });
+  const plain = json(await app.inject({ method: 'POST', url: '/v1/exports', headers: h, payload: { source: 'atc-auth', format: 'csv' } })).export;
+  assert.deepEqual(plain.csv, { delimiter: ',', bom: false }, 'defaults are filled in');
+  assert.equal(json(await app.inject({ method: 'POST', url: '/v1/exports', headers: h, payload: { source: 'atc-auth', format: 'ndjson' } })).export.csv, null);
+  assert.equal(json(await app.inject({ method: 'POST', url: '/v1/exports', headers: h, payload: { source: 'atc-auth', format: 'ndjson', csv: { bom: true } } })).error.code, 'INVALID_OPTIONS');
+  assert.equal(json(await app.inject({ method: 'POST', url: '/v1/exports', headers: h, payload: { source: 'atc-auth', format: 'csv', csv: { delimiter: '|' } } })).error.code, 'VALIDATION_FAILED');
+  const denied = await app.inject({ method: 'POST', url: '/v1/exports', headers: bearer(READ_KEY), payload: { source: 'not valid', format: 'xls' } });
+  assert.equal(denied.statusCode, 403, 'a read key is refused before its invalid body is looked at');
+});

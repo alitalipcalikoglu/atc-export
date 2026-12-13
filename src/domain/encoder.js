@@ -9,21 +9,33 @@ export class Encoder {
   // eslint-disable-next-line no-control-regex
   static CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 
-  /** @param {import('../types.js').Format} format @param {string[]} columns */
-  constructor(format, columns) {
+  /** Delimiters a CSV export may use; `;` and tab are what spreadsheets in `,`-decimal locales expect. */
+  static DELIMITERS = Object.freeze([',', ';', '\t']);
+  /** UTF-8 byte order mark: the only way Excel opens a CSV as UTF-8 without an import wizard. */
+  static BOM = '\uFEFF';
+
+  /**
+   * @param {import('../types.js').Format} format @param {string[]} columns
+   * @param {import('../types.js').CsvOptions} [csv] Ignored for NDJSON.
+   */
+  constructor(format, columns, csv = {}) {
     this.format = format;
     this.columns = columns;
+    this.delimiter = csv.delimiter ?? ',';
+    this.bom = csv.bom === true;
+    if (!Encoder.DELIMITERS.includes(this.delimiter)) throw new RangeError(`unsupported CSV delimiter ${JSON.stringify(this.delimiter)}`);
   }
 
-  /** First chunk of the file (CSV header line, nothing for NDJSON). */
+  /** First chunk of the file (the BOM when asked for, then the CSV header line; nothing for NDJSON). */
   header() {
-    return this.format === 'csv' ? `${this.columns.map((c) => Encoder.cell(c)).join(',')}\r\n` : '';
+    if (this.format !== 'csv') return '';
+    return `${this.bom ? Encoder.BOM : ''}${this.columns.map((c) => Encoder.cell(c, this.delimiter)).join(this.delimiter)}\r\n`;
   }
 
   /** @param {Record<string, unknown>} row */
   line(row) {
     if (this.format === 'ndjson') return `${JSON.stringify(row)}\n`;
-    return `${this.columns.map((c) => Encoder.cell(row[c])).join(',')}\r\n`;
+    return `${this.columns.map((c) => Encoder.cell(row[c], this.delimiter)).join(this.delimiter)}\r\n`;
   }
 
   /**
@@ -32,8 +44,9 @@ export class Encoder {
    * -5 is data, not a formula; it never came from a string), so only string values are guarded.
    * Arrays and objects become JSON, cleaned and guarded like strings.
    * @param {unknown} value
+   * @param {string} [delimiter] The field separator a cell containing it must be quoted for.
    */
-  static cell(value) {
+  static cell(value, delimiter = ',') {
     if (value === null || value === undefined) return '';
     /** @type {string} */
     let s;
@@ -42,6 +55,6 @@ export class Encoder {
       s = (typeof value === 'string' ? value : JSON.stringify(value)).replace(Encoder.CONTROL, '');
       if (Encoder.FORMULA.test(s)) s = `'${s}`;
     }
-    return /[",\r\n]/.test(s) || s !== s.trim() ? `"${s.replaceAll('"', '""')}"` : s;
+    return /["\r\n]/.test(s) || s.includes(delimiter) || s !== s.trim() ? `"${s.replaceAll('"', '""')}"` : s;
   }
 }

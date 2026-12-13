@@ -107,7 +107,7 @@ export async function fakeUpstream() {
 /** @param {string} url @param {Record<string, string>} [overrides] */
 export function testEnv(url, overrides = {}) {
   return {
-    PORT: '0', LOG_LEVEL: 'silent', DB_PATH: ':memory:',
+    PORT: '0', ALLOW_EPHEMERAL_PORT: 'true', ALLOW_INSECURE_URLS: 'true', LOG_LEVEL: 'silent', DB_PATH: ':memory:',
     EXPORT_API_KEYS: `console:${RW_KEY},dashboard:${READ_KEY}:read,ops:${WRITE_KEY}:write`,
     MEDIA_URL: url, MEDIA_API_KEY: UP_KEY, NOTIFY_URL: url, NOTIFY_API_KEY: UP_KEY,
     SOURCE_AUTH_URL: url, SOURCE_AUTH_API_KEY: UP_KEY, SOURCE_AUDIT_URL: url, SOURCE_AUDIT_API_KEY: UP_KEY,

@@ -41,5 +41,9 @@ export class Database extends CoreDatabase {
     ALTER TABLE jobs ADD COLUMN checkpoint_rows INTEGER;
     ALTER TABLE jobs ADD COLUMN checkpoint_bytes INTEGER;
     `,
+    `
+    -- Output options chosen at creation: { csv: { delimiter, bom } } for a CSV export, {} otherwise.
+    ALTER TABLE jobs ADD COLUMN options TEXT NOT NULL DEFAULT '{}';
+    `,
   ];
 }

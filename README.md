@@ -70,7 +70,7 @@ All `/v1/*` routes and `/metrics` need `Authorization: Bearer <secret>`. Full co
 | GET | `/health`, `/ready`, `/v1/info` | none | Liveness, readiness (DB ping, worker state), identity and capabilities |
 | GET | `/metrics` | read | Prometheus text |
 | GET | `/v1/sources` | read | Configured sources, filters, columns |
-| POST | `/v1/exports` | write | `{ source, format: csv\|ndjson, filters?, notifyEmail? }` → `202` job |
+| POST | `/v1/exports` | write | `{ source, format: csv\|ndjson, filters?, csv?: { delimiter: ","\|";"\|"\t", bom }, notifyEmail? }` → `202` job |
 | GET | `/v1/exports` | read | Newest first; `status`, `source`, `limit`, `cursor` |
 | GET | `/v1/exports/:id` | read | Job with progress (`rows`, `bytes`), timestamps, error, notification state, `expiresAt` |
 | POST | `/v1/exports/:id/cancel` | write | Queued: cancelled at once; running: stops at the next heartbeat |
@@ -79,11 +79,11 @@ All `/v1/*` routes and `/metrics` need `Authorization: Bearer <secret>`. Full co
 | DELETE | `/v1/exports/:id` | write | Deletes the media file, then the job; not while running |
 | GET | `/v1/stats` | read | Queued, running, last 24 h (succeeded, failed, cancelled, rows, bytes), stored bytes, per source |
 
-Errors are `{ "error": { "code", "message", "details"? } }`: `UNKNOWN_SOURCE`, `INVALID_FILTER`, `NOTIFY_DISABLED`, `VALIDATION_FAILED` (400); `EXPORT_NOT_FOUND` (404); `INVALID_STATE`, `NO_FILE` (409); `MEDIA_ERROR` (502); `UNAUTHORIZED`, `FORBIDDEN`, `RATE_LIMITED`. A job's own `error.code` is one of `UPSTREAM_ERROR`, `MEDIA_ERROR`, `TOO_MANY_ROWS`, `TOO_LARGE`, `INTERRUPTED`.
+Errors are `{ "error": { "code", "message", "details"? } }`: `VALIDATION_FAILED`, `UNKNOWN_SOURCE`, `INVALID_FILTER`, `INVALID_OPTIONS`, `NOTIFY_DISABLED`, `INVALID_CURSOR` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `EXPORT_NOT_FOUND`, `NOT_FOUND` (404); `INVALID_STATE`, `NO_FILE`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `RATE_LIMITED` (429); `MEDIA_ERROR` (502). A job's own `error.code` is one of `UPSTREAM_ERROR`, `MEDIA_ERROR`, `TOO_MANY_ROWS`, `TOO_LARGE`, `INTERRUPTED`. Full contract: [openapi.yaml](openapi.yaml).
 
 ## Conventions
 
-- Lists answer `{ items, nextCursor }`; pass `nextCursor` back as `cursor`. Sources are a complete list (`nextCursor: null`). Exports have `exp_<time><random>` ids (the platform's one id format). Every source reads its upstream list with `cursor`/`nextCursor`.
+- Lists answer `{ items, nextCursor }`; pass `nextCursor` back as `cursor`. Sources are a complete list (`nextCursor: null`). Exports have `exp_<time><random>` ids (the platform's one id format); the list cursor is the id itself, and its string order is a time order while the base-36 time part keeps 8 characters, until 2059 (`Ids.TIME36_EIGHT_CHARS_UNTIL` in atc-service-core, guarded by a test here). Every source reads its upstream list with `cursor`/`nextCursor`.
 - Export creation, cancel and retry honour `Idempotency-Key`: a repeat with the same key (per API key and caller — the console's `X-Actor` counts — for 24 h) replays the first 2xx answer with `Idempotent-Replayed: true`; another body is `409 IDEMPOTENCY_MISMATCH`.
 
 ## Examples
@@ -97,7 +97,7 @@ All configuration is environment variables; [.env.example](.env.example) documen
 | Variable | Default | Meaning |
 |---|---|---|
 | `PORT`, `HOST` | `3014`, `0.0.0.0` | Listen address |
-| `EXPORT_API_KEYS` | required | `id:secret[:role]`; role `read`, `write`, `readwrite` (default) |
+| `EXPORT_API_KEYS` | required | `id:secret[:role]`; the platform roles `read`, `write`, `readwrite` (default), `admin` (does everything `readwrite` does and may export personal-data sources). A key without the role gets `403 FORBIDDEN` before the body is validated |
 | `ACTOR_KEYS` | empty | Key ids (the console) that may name the acting person in an `X-Actor` header; records show that name instead of the key id. Ignored for every other key |
 | `MEDIA_URL`, `MEDIA_API_KEY` | required | Destination media service and its key |
 | `SOURCE_<AUDIT\|AUTH\|SHORTLINK\|FLAGS\|MEDIA\|CONTENT\|PAYMENTS\|STATUS\|QUEUE\|SCHEDULER\|WEBHOOK_OUT>_URL` / `_API_KEY` | empty | Source services (both or neither each), read keys |

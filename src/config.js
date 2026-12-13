@@ -1,3 +1,4 @@
+import { ApiKeyAuth as CoreApiKeyAuth } from '@atc-web/atc-service-core/auth';
 import { ConfigError, EnvReader, parseApiKeys, parseAudit } from '@atc-web/atc-service-core/config';
 
 /** @typedef {import('./types.js').ApiKey} ApiKey */
@@ -59,7 +60,7 @@ export class Config {
 
     const apiKeys = Config.#parseApiKeys(r.required('EXPORT_API_KEYS'));
     return new Config({
-      port: r.integer('PORT', 3014, { min: 0, max: 65535 }),
+      port: r.port('PORT', 3014),
       host: r.optional('HOST') || '0.0.0.0',
       logLevel: r.optional('LOG_LEVEL') || 'info',
       trustProxy: r.boolean('TRUST_PROXY', false),
@@ -97,21 +98,21 @@ export class Config {
   }
 
   /**
-   * `<PREFIX>_URL` + `<PREFIX>_API_KEY`, both or neither.
+   * `<PREFIX>_URL` + `<PREFIX>_API_KEY`, both or neither. The URL is https only; http needs
+   * `ALLOW_INSECURE_URLS=true` (a local install).
    * @param {EnvReader} r
    * @param {string} prefix
    * @param {boolean} required
    * @returns {Upstream|null}
    */
   static #upstream(r, prefix, required) {
-    const url = r.optional(`${prefix}_URL`).replace(/\/+$/, '');
+    const url = r.url(`${prefix}_URL`);
     const apiKey = r.optional(`${prefix}_API_KEY`);
     if (!url && !apiKey) {
       if (required) throw new ConfigError(`${prefix}_URL and ${prefix}_API_KEY are required`);
       return null;
     }
     if (!url || !apiKey) throw new ConfigError(`${prefix}_URL and ${prefix}_API_KEY must be set together`);
-    if (!/^https?:\/\/[^\s/]+(\/[^\s]*)?$/.test(url)) throw new ConfigError(`${prefix}_URL must be an absolute http(s) URL`);
     if (apiKey.length < Config.MIN_SECRET_LENGTH) throw new ConfigError(`${prefix}_API_KEY must be at least ${Config.MIN_SECRET_LENGTH} characters`);
     return { url, apiKey };
   }
@@ -132,7 +133,7 @@ export class Config {
    * @returns {ApiKey[]}
    */
   static #parseApiKeys(raw) {
-    return parseApiKeys(raw, 'EXPORT_API_KEYS', { roles: ['read', 'write', 'readwrite', 'admin'], minSecretLength: Config.MIN_SECRET_LENGTH, roleErrorMessage: () => 'must be read, write, readwrite or admin' })
+    return parseApiKeys(raw, 'EXPORT_API_KEYS', { roles: [...CoreApiKeyAuth.ROLES], minSecretLength: Config.MIN_SECRET_LENGTH })
       .map(({ id, secret, role }) => ({ id, secret, role: /** @type {KeyRole} */ (role) }));
   }
 }

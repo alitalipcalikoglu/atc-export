@@ -8,6 +8,7 @@ export class ExportError extends Error {
     EXPORT_NOT_FOUND: 404,
     UNKNOWN_SOURCE: 400,
     INVALID_FILTER: 400,
+    INVALID_OPTIONS: 400,
     NOTIFY_DISABLED: 400,
     INVALID_STATE: 409,
     NO_FILE: 409,

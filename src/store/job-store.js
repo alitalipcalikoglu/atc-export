@@ -10,7 +10,7 @@ import { Ids } from '@atc-web/atc-service-core/ids';
  * crash recovery or another process), a stale worker can no longer change the row.
  */
 export class JobStore {
-  static COLUMNS = 'id, source, format, filters, notify_email, status, attempts, max_attempts, next_run_at, owner_token, lease_until, cancel_requested, rows, bytes, file_id, file_name, error_code, error, notify_status, created_by, created_at, started_at, finished_at, updated_at, checkpoint_cursor, checkpoint_rows, checkpoint_bytes';
+  static COLUMNS = 'id, source, format, filters, notify_email, status, attempts, max_attempts, next_run_at, owner_token, lease_until, cancel_requested, rows, bytes, file_id, file_name, error_code, error, notify_status, created_by, created_at, started_at, finished_at, updated_at, checkpoint_cursor, checkpoint_rows, checkpoint_bytes, options';
 
   /** @param {Database} db */
   constructor(db) {
@@ -18,7 +18,7 @@ export class JobStore {
     const C = JobStore.COLUMNS;
     const fenced = "WHERE id = ? AND owner_token = ? AND status = 'running'";
     this.stmt = {
-      insert: db.prepare('INSERT INTO jobs (id, source, format, filters, notify_email, status, max_attempts, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, \'queued\', ?, ?, ?, ?)'),
+      insert: db.prepare('INSERT INTO jobs (id, source, format, filters, options, notify_email, status, max_attempts, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, \'queued\', ?, ?, ?, ?)'),
       get: db.prepare(`SELECT ${C} FROM jobs WHERE id = ?`),
       due: db.prepare(`SELECT id FROM jobs WHERE status = 'queued' AND (next_run_at IS NULL OR next_run_at <= ?) ORDER BY id LIMIT ?`),
       start: db.prepare("UPDATE jobs SET status = 'running', attempts = attempts + 1, owner_token = ?, lease_until = ?, started_at = ?, next_run_at = NULL, rows = 0, bytes = 0, updated_at = ? WHERE id = ? AND status = 'queued'"),
@@ -52,7 +52,9 @@ export class JobStore {
 
   /**
    * Time-ordered id: lexical order is creation order (strictly, within this process), so it
-   * doubles as the list cursor. The time part only orders; it is not read back as data.
+   * doubles as the list cursor. The time part only orders; it is not read back as data. Ids compare as strings
+   * (`id < ?`), which is a time order only while the base-36 time part keeps its 8 characters: until
+   * `Ids.TIME36_EIGHT_CHARS_UNTIL` (2059), documented in the README and guarded by a test.
    * @param {number} now
    */
   static newId(now) {
@@ -62,13 +64,13 @@ export class JobStore {
   }
 
   /**
-   * @param {{ source: string, format: string, filters: Record<string, string>, notifyEmail: string|null, maxAttempts: number, createdBy: string }} j
+   * @param {{ source: string, format: string, filters: Record<string, string>, options?: { csv?: import('../types.js').CsvOptions }, notifyEmail: string|null, maxAttempts: number, createdBy: string }} j
    * @param {number} now
    * @returns {JobRow}
    */
   insert(j, now) {
     const id = JobStore.newId(now);
-    this.stmt.insert.run(id, j.source, j.format, JSON.stringify(j.filters), j.notifyEmail, j.maxAttempts, j.createdBy, now, now);
+    this.stmt.insert.run(id, j.source, j.format, JSON.stringify(j.filters), JSON.stringify(j.options ?? {}), j.notifyEmail, j.maxAttempts, j.createdBy, now, now);
     return /** @type {JobRow} */ (this.get(id));
   }
 

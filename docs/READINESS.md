@@ -26,7 +26,8 @@ SQLite (`node:sqlite`, WAL, `busy_timeout = 5000`) at `DB_PATH` (`./data/export.
 `/data/export.db`). One table `jobs` (id, source, format, filters JSON, notify_email, status,
 attempts, max_attempts, next_run_at, owner_token, lease_until, cancel_requested, rows, bytes,
 file_id, file_name, error_code, error, notify_status, created_by and timestamps); indexes
-`(status, next_run_at)` and `finished_at`. Migrations: ordered blocks tracked by `user_version`,
+`(status, next_run_at)` and `finished_at`. Migrations: 3 so far (v1 the table, v2 the resume checkpoint
+columns, v3 the `options` column); ordered blocks tracked by `user_version`,
 snapshot with `VACUUM INTO` before upgrading an existing file, no down migrations. Export bytes are
 never stored here, only in media.
 
@@ -34,7 +35,8 @@ never stored here, only in media.
 `GET /health` returns `{ status: 'ok' }` without I/O.
 
 ## Readiness endpoint
-`GET /ready`: `db.ping()` cached 10 s; adds `worker: running|stopped`. Upstream services are not
+`GET /ready`: `db.ping()` cached 10 s; adds `worker: running|stopped`. A failure answers `503 { status: 'unavailable',
+error: 'a dependency is not ready' }` and logs the cause (never returned: the route needs no credentials). Upstream services are not
 probed (a source being down must not take this service out of rotation).
 
 ## Graceful shutdown
@@ -44,7 +46,7 @@ audit flush → database closes. Force exit at 30 s; PM2 `kill_timeout` 35 s. An
 discarded by media.
 
 ## Resource limits
-`EXPORT_MAX_ROWS` (100 000), `EXPORT_MAX_BYTES` (20 MiB) per export; `WORKER_CONCURRENCY` (2)
+`EXPORT_MAX_ROWS` (1 000 000), `EXPORT_MAX_BYTES` (256 MiB) per export; `WORKER_CONCURRENCY` (2)
 parallel exports; output is streamed in 64 KiB chunks (memory per export: one source page plus one
 chunk); `BODY_LIMIT` 64 KiB; `RATE_LIMIT_MAX` 600 requests per key per minute; PM2
 `max_memory_restart` 300 MB.

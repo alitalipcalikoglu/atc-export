@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { Ids } from '@atc-web/atc-service-core/ids';
 import { Encoder } from '../src/domain/encoder.js';
+import { JobStore } from '../src/store/job-store.js';
 import { ExportError } from '../src/domain/errors.js';
 import { ServiceHttp } from '../src/net/service-http.js';
 import { fakeUpstream, testSystem } from './helpers.js';
@@ -136,4 +138,31 @@ test('sources: notify messages and suppressions need SOURCE_NOTIFY_*; recipients
   assert.throws(() => sources.get('atc-notify').validate({ status: 'bogus' }), fails('INVALID_FILTER'));
   const row = NotifyMessagesSource.prototype.record.call(Object.create(NotifyMessagesSource.prototype), { id: 'm1', to: ['a@x.io', 'b@x.io'], status: 'sent', data: { secret: 1 } });
   assert.deepEqual([row.to, row.status, 'data' in row], ['a@x.io b@x.io', 'sent', false]);
+});
+
+test('contract: CSV delimiter and BOM options; cells containing the chosen delimiter are quoted', () => {
+  const plain = new Encoder('csv', ['id', 'name']);
+  assert.equal(plain.header(), 'id,name\r\n');
+  assert.equal(plain.line({ id: 1, name: 'a;b' }), '1,a;b\r\n', 'a semicolon is data with the default delimiter');
+  const excel = new Encoder('csv', ['id', 'name'], { delimiter: ';', bom: true });
+  assert.equal(excel.header(), '﻿id;name\r\n');
+  assert.equal(excel.line({ id: 1, name: 'a;b' }), '1;"a;b"\r\n', 'the chosen delimiter forces quotes');
+  assert.equal(excel.line({ id: 2, name: 'a,b' }), '2;a,b\r\n', 'a comma is data with a semicolon delimiter');
+  assert.equal(Buffer.from(excel.header()).subarray(0, 3).toString('hex'), 'efbbbf');
+  const tab = new Encoder('csv', ['a'], { delimiter: '\t' });
+  assert.equal(tab.line({ a: 'x\ty' }), '"x\ty"\r\n');
+  assert.equal(new Encoder('ndjson', ['a'], { delimiter: ';', bom: true }).header(), '', 'options do not touch NDJSON');
+  assert.throws(() => new Encoder('csv', ['a'], /** @type {any} */ ({ delimiter: '|' })), RangeError);
+});
+
+test('contract: export ids order as strings while the base-36 time part keeps 8 characters (until 2059)', () => {
+  const now = Date.UTC(2026, 11, 13);
+  const far = Ids.TIME36_EIGHT_CHARS_UNTIL - 1;
+  assert.ok(far > Date.UTC(2059, 0, 1), 'the width holds past 2059-01-01');
+  const a = JobStore.newId(now);
+  const b = JobStore.newId(now + 1);
+  const c = JobStore.newId(far);
+  assert.ok(a < b && b < c, 'string order is time order');
+  assert.equal(c.length, a.length, 'the id keeps its width until the documented date');
+  assert.ok(JobStore.newId(Ids.TIME36_EIGHT_CHARS_UNTIL).length > a.length, 'past that date the time part grows by one character: the cursor order would break, which is why the date is documented');
 });

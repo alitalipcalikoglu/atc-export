@@ -20,10 +20,12 @@ test('Config: defaults, roles, configured sources only', () => {
 test('Config: rejects bad input', () => {
   const bad = (/** @type {Record<string,string>} */ o, /** @type {RegExp} */ re) => assert.throws(() => Config.fromEnv(testEnv(URL_, o)), (e) => e instanceof ConfigError && re.test(e.message));
   bad({ EXPORT_API_KEYS: '' }, /EXPORT_API_KEYS is required/);
-  bad({ EXPORT_API_KEYS: `a:${'a'.repeat(40)}:owner` }, /read, write, readwrite or admin/);
+  bad({ EXPORT_API_KEYS: `a:${'a'.repeat(40)}:owner` }, /must be one of/);
+  bad({ PORT: '0', ALLOW_EPHEMERAL_PORT: '' }, /ALLOW_EPHEMERAL_PORT/);
+  bad({ ALLOW_INSECURE_URLS: '' }, /ALLOW_INSECURE_URLS/);
   bad({ MEDIA_URL: '', MEDIA_API_KEY: '' }, /MEDIA_URL and MEDIA_API_KEY are required/);
   bad({ SOURCE_FLAGS_URL: URL_ }, /SOURCE_FLAGS_URL and SOURCE_FLAGS_API_KEY must be set together/);
-  bad({ SOURCE_FLAGS_URL: 'ftp://x', SOURCE_FLAGS_API_KEY: 'k'.repeat(40) }, /absolute http/);
+  bad({ SOURCE_FLAGS_URL: 'ftp://x', SOURCE_FLAGS_API_KEY: 'k'.repeat(40) }, /must use https/);
   bad({ NOTIFY_API_KEY: 'short' }, /at least 32/);
   bad({ HEARTBEAT_MS: '4000', LEASE_MS: '6000' }, /at most half/);
   bad({ TLS_KEY_PATH: '/k.pem' }, /must be set together/);

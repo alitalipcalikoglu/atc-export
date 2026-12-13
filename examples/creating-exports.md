@@ -12,7 +12,7 @@ ecurl -X POST $EXPORT/v1/exports -d '{ "source": "atc-auth", "format": "csv", "n
 {
   "export": {
     "id": "exp_mv7nhnir3b3cab534a3d9f1e",
-    "source": "atc-auth", "format": "csv", "filters": {}, "notifyEmail": "ops@example.com",
+    "source": "atc-auth", "format": "csv", "filters": {}, "csv": { "delimiter": ",", "bom": false }, "notifyEmail": "ops@example.com",
     "status": "queued", "attempts": 0, "maxAttempts": 3, "nextRunAt": null, "cancelRequested": false,
     "progress": { "rows": 0, "bytes": 0 }, "file": null, "error": null, "notification": null,
     "createdBy": "atc-console", "createdAt": "2026-10-14T09:00:00.000Z", "startedAt": null, "finishedAt": null,

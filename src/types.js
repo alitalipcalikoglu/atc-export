@@ -6,6 +6,7 @@
 /** @typedef {{ id: string, secret: string, role: KeyRole }} ApiKey */
 /** @typedef {{ url: string, apiKey: string }} Upstream */
 /** @typedef {'csv'|'ndjson'} Format */
+/** @typedef {{ delimiter?: ','|';'|'\t', bom?: boolean }} CsvOptions CSV output options: field separator (default `,`) and a UTF-8 byte order mark (default off). */
 /** @typedef {'queued'|'running'|'succeeded'|'failed'|'cancelled'} JobStatus */
 
 /**
@@ -59,6 +60,7 @@
  * @property {string} source
  * @property {Format} format
  * @property {string} filters        JSON object.
+ * @property {string} options        JSON object: `{ csv?: CsvOptions }`.
  * @property {string|null} notify_email
  * @property {JobStatus} status
  * @property {number} attempts

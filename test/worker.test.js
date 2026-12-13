@@ -243,3 +243,17 @@ test('worker: a job still running here is not claimed again after its lease expi
   const failed = /** @type {any} */ (jobs.get(k.id));
   assert.deepEqual([failed.status, failed.attempts, failed.error_code], ['failed', 1, 'UPSTREAM_ERROR'], 'a TypeError fails at once instead of retrying');
 });
+
+test('contract: a CSV export created with csv options is written with the delimiter and the BOM', async () => {
+  const { service, worker, jobs } = testSystem(up.url);
+  const j = service.create({ source: 'atc-auth', format: 'csv', csv: { delimiter: ';', bom: true } }, 'console');
+  await worker.tick();
+  const done = /** @type {any} */ (jobs.get(j.id));
+  assert.equal(done.status, 'succeeded', done.error);
+  const file = up.state.files.get(done.file_id);
+  assert.ok(file);
+  assert.equal(Buffer.from(file.body).subarray(0, 3).toString('hex'), 'efbbbf', 'the file starts with the UTF-8 BOM');
+  const lines = file.body.slice(1).split('\r\n');
+  assert.equal(lines[0], 'id;email;name;status;emailVerified;emailVerifiedAt;lockedUntil;passwordChangedAt;createdAt;updatedAt');
+  assert.match(lines[2], /^u2;user2@example.com;User, "2";/, 'a comma is plain data with a semicolon delimiter');
+});

@@ -36,7 +36,7 @@ export class ExportService {
   }
 
   /**
-   * @param {{ source: string, format: 'csv'|'ndjson', filters?: unknown, notifyEmail?: string }} input
+   * @param {{ source: string, format: 'csv'|'ndjson', filters?: unknown, csv?: import('../types.js').CsvOptions, notifyEmail?: string }} input
    * @param {string} actor
    * @param {import('../types.js').KeyRole} [role]  The caller's role; personal-data sources need `admin`.
    */
@@ -45,7 +45,9 @@ export class ExportService {
     if (source.personal && role !== 'admin') throw new ExportError('FORBIDDEN', `${source.id} holds personal data; exporting it needs an admin key`);
     const filters = source.validate(input.filters);
     if (input.notifyEmail && !this.notifier.enabled) throw new ExportError('NOTIFY_DISABLED', 'completion e-mails need NOTIFY_URL and NOTIFY_API_KEY on the export service');
-    return this.jobs.insert({ source: source.id, format: input.format, filters, notifyEmail: input.notifyEmail || null, maxAttempts: this.options.maxAttempts, createdBy: actor }, this.now());
+    if (input.csv && input.format !== 'csv') throw new ExportError('INVALID_OPTIONS', 'csv options apply to format "csv" only');
+    const options = input.format === 'csv' ? { csv: { delimiter: input.csv?.delimiter ?? ',', bom: input.csv?.bom === true } } : {};
+    return this.jobs.insert({ source: source.id, format: input.format, filters, options, notifyEmail: input.notifyEmail || null, maxAttempts: this.options.maxAttempts, createdBy: actor }, this.now());
   }
 
   /** Queued jobs are cancelled at once; a running one stops at its next heartbeat. @param {string} id */

@@ -16,7 +16,8 @@ export class ApiKeyAuth {
   }
 
   /** `admin` does everything and is the only role that may export personal data (sources marked `personal`). */
-  static GRANTS = Object.freeze({ read: ['read', 'readwrite', 'admin'], write: ['write', 'readwrite', 'admin'], admin: ['admin'] });
+  /** The platform's grants (core `ApiKeyAuth.GRANTS`): `admin` and `readwrite` satisfy `read` and `write`. */
+  static GRANTS = CoreApiKeyAuth.GRANTS;
 
   /** @param {'read'|'write'|'admin'} need */
   static require(need) {

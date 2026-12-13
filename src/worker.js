@@ -163,7 +163,7 @@ export class Worker {
     try {
       const source = this.sources.get(job.source);
       const filters = /** @type {Record<string, string>} */ (JSON.parse(job.filters));
-      const encoder = new Encoder(job.format, source.columns);
+      const encoder = new Encoder(job.format, source.columns, JSON.parse(job.options).csv);
       /** @type {string|null} */ let cursor = null;
       let spooled = false;
       if (job.checkpoint_bytes !== null && source.resumable && await Worker.#truncate(path, Number(job.checkpoint_bytes))) {
