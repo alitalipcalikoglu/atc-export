@@ -104,6 +104,10 @@ All configuration is environment variables; [.env.example](.env.example) documen
 | `SOURCE_<AUDIT\|AUTH\|SHORTLINK\|FLAGS\|MEDIA\|CONTENT\|PAYMENTS\|STATUS\|QUEUE\|SCHEDULER\|WEBHOOK_OUT>_URL` / `_API_KEY` | empty | Source services (both or neither each), read keys |
 | `NOTIFY_URL`, `NOTIFY_API_KEY` | empty | Completion e-mails (both or neither) |
 | `EXPORT_APP_NAME` | `atc-web` | Sender application in e-mails |
+| `COMPLETION_WEBHOOK_URL`, `COMPLETION_WEBHOOK_SECRET` | empty | Signed `export.completed` / `export.failed` POST to one receiver (both or neither; https, secret ≥ 32 characters) |
+| `COMPLETION_WEBHOOK_ALLOWED_HOSTS` | the URL's host | Hosts the receiver may be on (exact or parent domain) |
+| `COMPLETION_WEBHOOK_ALLOW_PRIVATE` | `false` | Allow a receiver on a private or loopback address |
+| `WEBHOOK_OUT_URL`, `WEBHOOK_OUT_API_KEY` | empty | Publish the same events through atc-webhook-out (both or neither; a `publish`-role key there) |
 | `WORKER_CONCURRENCY`, `POLL_MS` | `2`, `1000` | Parallel exports, queue polling |
 | `LEASE_MS`, `HEARTBEAT_MS`, `DRAIN_MS` | `60000`, `15000`, `10000` | Lease, heartbeat (≤ half the lease), shutdown hand-back window (≤ 25 s) |
 | `MAX_ATTEMPTS`, `REQUEST_RETRIES` | `3`, `3` | Runs per job; retries per source request |
@@ -141,7 +145,7 @@ src/
     errors.js                ExportError codes, statuses, transient flag
   output/                    ZipWriter (streamed deflate ZIP), XlsxPackage (OOXML parts), ZlibStream (gzip/deflate over a stream)
   sources/                   Source base (filters, cursor paging), one adapter per service, registry
-  net/                       ServiceHttp (retries), MediaClient (streamed upload, URLs, delete), Notifier
+  net/                       ServiceHttp (retries), MediaClient (streamed upload, URLs, delete), Notifier, CompletionEvents (signed webhook, webhook-out publish)
   store/job-store.js         jobs and fenced state transitions
   http/                      ExportApi routes, ApiKeyAuth, Schemas, Views
 test/                        node:test suites with a fake upstream for every service
@@ -155,6 +159,15 @@ examples/, docs/READINESS.md
 - Exporting a service that has no paged list API, or file contents from media.
 - Resuming an `atc-audit` export mid-run (its source is one streamed response) or an upload mid-file (the spool is uploaded again whole).
 - An API/worker process split; the worker always runs in the service process.
+
+## Completion events
+
+When a job finishes as `succeeded` or `failed` (also a job failed by an expired lease), the service announces it as `export.completed` or `export.failed` with `{ id, status, source, format, rows, bytes, file, error: { code } | null, finishedAt }`; no exported data, filters or e-mail addresses. Cancelled jobs are not announced. Targets, each optional and independent:
+
+- `COMPLETION_WEBHOOK_URL`: `POST` of `{ id, type, createdAt, data }` with `X-Export-Event`, `X-Export-Delivery` (the event id `atc-export:<job>:<status>:<attempt>`) and `X-Export-Signature: t=<unix>,v2=<hex>`, the platform's v2 HMAC-SHA256 over `t.POST\npath?query\nbody` (core `Signer`, verify with a scope). https only, host allowlisted, resolved through `NetGuard` (public addresses unless `COMPLETION_WEBHOOK_ALLOW_PRIVATE=true`) and pinned for the connection; redirects are not followed.
+- `WEBHOOK_OUT_URL`: `POST /v1/events { type, data }` on atc-webhook-out with the event id as `Idempotency-Key`, so its subscribers get it with their own signatures, filters and retries.
+
+Delivery is retried `REQUEST_RETRIES` times on network errors, timeouts, 408/425/429/5xx; the outcome is the job's `completionEvent` (`sent`, `failed`, `null` when nothing is configured) and `export_worker_events_total{event="event_sent|event_failed"}`. A failed delivery never changes the job. The completion e-mail (`notifyEmail`) is independent of these events. Details: [examples/completion-events.md](examples/completion-events.md).
 
 ## Audit events
 

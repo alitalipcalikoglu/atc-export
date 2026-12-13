@@ -21,6 +21,7 @@ export class Views {
       file: j.file_id ? { name: j.file_name } : null,
       error: j.error_code ? { code: j.error_code, message: j.error } : null,
       notification: j.notify_email ? (j.notify_status ?? (j.status === 'succeeded' ? 'pending' : null)) : null,
+      completionEvent: j.event_status ?? null,
       createdBy: j.created_by, createdAt: Views.iso(j.created_at), startedAt: Views.iso(j.started_at), finishedAt: Views.iso(j.finished_at), updatedAt: Views.iso(j.updated_at),
       expiresAt: j.finished_at ? Views.iso(Number(j.finished_at) + retentionDays * 86_400_000) : null,
     };

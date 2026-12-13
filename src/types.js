@@ -57,6 +57,8 @@
  * @property {number} rateLimitMax
  * @property {Upstream} media        Where export files are stored.
  * @property {Upstream|null} notify  Optional completion e-mails.
+ * @property {import('./net/completion-events.js').CompletionWebhook|null} completionWebhook  Optional signed completion event receiver.
+ * @property {Upstream|null} webhookOut  Optional atc-webhook-out to publish completion events through.
  * @property {string} appName        Shown in completion e-mails.
  * @property {Record<string, Upstream>} sources  Configured source services by id.
  * @property {WorkerOptions} worker
@@ -85,6 +87,7 @@
  * @property {string|null} error_code
  * @property {string|null} error
  * @property {string|null} notify_status  'sent' | 'failed' | null
+ * @property {string|null} event_status   Completion event: 'sent' | 'failed' | null (none configured or not finished)
  * @property {string} created_by
  * @property {number} created_at
  * @property {number|null} started_at

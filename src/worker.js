@@ -42,9 +42,14 @@ export class Worker {
    * @param {MinimalLogger} deps.log
    * @param {import('./types.js').WorkerOptions} deps.options
    * @param {import('./types.js').Limits} deps.limits
+   * @param {import('./net/completion-events.js').CompletionEvents|null} [deps.events]  export.completed / export.failed announcements.
    * @param {() => number} [deps.now]
    */
-  constructor({ jobs, sources, media, notifier, log, options, limits, now = Date.now }) {
+  constructor({ jobs, sources, media, notifier, log, options, limits, events = null, now = Date.now }) {
+    this.events = events;
+    /** Completion events of jobs finished outside a run (expired leases); awaited by stop() within DRAIN_MS. @type {Set<Promise<void>>} */
+    this.announcing = new Set();
+    this.announceAbort = new AbortController();
     this.jobs = jobs;
     this.sources = sources;
     this.media = media;
@@ -61,7 +66,7 @@ export class Worker {
     /** Runs of this process by owner token (one claim = one token = one spool file). @type {Map<string, { id: string, controller: AbortController, done: Promise<void> }>} */
     this.inFlight = new Map();
     this.lastMaintenance = 0;
-    this.counters = { succeeded: 0, failed: 0, retried: 0, cancelled: 0, purged: 0, rows: 0, bytes: 0, resumed: 0 };
+    this.counters = { succeeded: 0, failed: 0, retried: 0, cancelled: 0, purged: 0, rows: 0, bytes: 0, resumed: 0, event_sent: 0, event_failed: 0 };
   }
 
   /** Create the spool directory; call once before {@link start}. */
@@ -75,6 +80,7 @@ export class Worker {
     this.running = true;
     this.claiming = true;
     this.abort = new AbortController();
+    this.announceAbort = new AbortController();
     this.recover();
     this.loop = this.#run();
     this.log.info({ concurrency: this.options.concurrency, pollMs: this.options.pollMs, leaseMs: this.options.leaseMs }, 'worker started');
@@ -93,10 +99,12 @@ export class Worker {
     for (const f of this.inFlight.values()) f.controller.abort('shutdown');
     const drainAbort = new AbortController();
     const outcome = await Promise.race([
-      Promise.allSettled([...this.inFlight.values()].map((f) => f.done)).then(() => 'drained'),
+      Promise.allSettled([...[...this.inFlight.values()].map((f) => f.done), ...this.announcing]).then(() => 'drained'),
       sleep(this.options.drainMs, undefined, { signal: drainAbort.signal }).then(() => 'timed-out').catch(() => 'timed-out'),
     ]);
     drainAbort.abort();
+    // Completion events still being delivered are abandoned (recorded as failed where possible).
+    if (outcome === 'timed-out') this.announceAbort.abort();
     if (outcome === 'timed-out') this.log.error({ inFlight: this.inFlight.size }, 'drain timed out; their leases expire and they are reclaimed by the next pass of any worker');
     this.loop = null;
     this.log.info('worker stopped');
@@ -111,6 +119,7 @@ export class Worker {
   recover() {
     const r = this.jobs.reclaimExpired(this.now(), 'interrupted: the worker that ran it stopped renewing its lease');
     if (r.length) this.log.warn({ n: r.length }, 'recovered export jobs interrupted by a previous process');
+    this.#announceFailed(r);
     return r;
   }
 
@@ -122,13 +131,14 @@ export class Worker {
   /** One pass, awaiting the jobs it started (tests). @param {number} [now] */
   async tick(now = this.now()) {
     this.#pass(now);
-    await Promise.allSettled([...this.inFlight.values()].map((f) => f.done));
+    await Promise.allSettled([...[...this.inFlight.values()].map((f) => f.done), ...this.announcing]);
   }
 
   /** @param {number} now */
   #pass(now) {
     const reclaimed = this.jobs.reclaimExpired(now, 'lease expired');
     if (reclaimed.length) this.log.warn({ jobs: reclaimed }, 'reclaimed export jobs with an expired lease');
+    this.#announceFailed(reclaimed);
     if (now - this.lastMaintenance >= Worker.MAINTENANCE_INTERVAL_MS) { this.lastMaintenance = now; void this.purge(now); }
     if (!this.claiming) return;
     // A job still running here is never claimed again by this process, even after its lease expired
@@ -147,6 +157,36 @@ export class Worker {
     while (this.running) {
       try { this.#pass(this.now()); } catch (err) { this.log.error({ err }, 'worker pass failed'); }
       try { await sleep(this.options.pollMs, undefined, { signal: this.abort.signal }); } catch { /* stopping */ }
+    }
+  }
+
+  /**
+   * Jobs an expired lease failed for good get their `export.failed` event too. Only the process whose
+   * transaction made the transition sees `failed` here, so the event goes out once.
+   * @param {{ id: string, outcome: string }[]} reclaimed
+   */
+  #announceFailed(reclaimed) {
+    for (const r of reclaimed) {
+      if (r.outcome !== 'failed') continue;
+      const p = this.#announce(r.id).finally(() => this.announcing.delete(p));
+      this.announcing.add(p);
+    }
+  }
+
+  /**
+   * Deliver the completion event of a finished job and record the outcome on it. Never throws.
+   * @param {string} id
+   */
+  async #announce(id) {
+    if (!this.events?.enabled) return;
+    const job = this.jobs.get(id);
+    if (!job) return;
+    try {
+      if (await this.events.publish(job, this.announceAbort.signal)) { this.jobs.setEvent(id, 'sent', this.now()); this.counters.event_sent++; }
+    } catch (err) {
+      this.counters.event_failed++;
+      this.log.warn({ err: err instanceof Error ? err.message : String(err), job: id }, 'completion event not delivered');
+      try { this.jobs.setEvent(id, 'failed', this.now()); } catch { /* database closed during shutdown */ }
     }
   }
 
@@ -288,7 +328,7 @@ export class Worker {
       }
       signal.throwIfAborted();
       if (progress.rows === 0 && job.format === 'ndjson') {
-        if (this.#finish(job, token, () => this.jobs.succeed(job.id, token, { rows: 0, bytes: 0, fileId: null, fileName: null }, this.now()), 'succeeded', progress)) await cleanup();
+        if (this.#finish(job, token, () => this.jobs.succeed(job.id, token, { rows: 0, bytes: 0, fileId: null, fileName: null }, this.now()), 'succeeded', progress)) { await cleanup(); await this.#announce(job.id); }
         return;
       }
       const out = Worker.output(job.format, opts.compress);
@@ -306,6 +346,7 @@ export class Worker {
         try { await this.notifier.exportReady(job, result); this.jobs.setNotify(job.id, 'sent', this.now()); }
         catch (err) { this.jobs.setNotify(job.id, 'failed', this.now()); this.log.warn({ err, job: job.id }, 'export notification failed'); }
       }
+      await this.#announce(job.id);
     } catch (err) {
       const reason = /** @type {StopReason|undefined} */ (signal.aborted ? signal.reason : undefined);
       const now = this.now();
@@ -328,8 +369,9 @@ export class Worker {
         this.log.warn({ job: job.id, attempt: job.attempts, code: e.code, err: e.message }, 'export failed transiently; retrying later');
         return;
       }
-      if (this.#finish(job, token, () => this.jobs.fail(job.id, token, { rows: progress.rows, bytes: progress.bytes, code: e.code, message: e.message }, now), 'failed', progress)) await cleanup();
+      const failed = this.#finish(job, token, () => this.jobs.fail(job.id, token, { rows: progress.rows, bytes: progress.bytes, code: e.code, message: e.message }, now), 'failed', progress);
       this.log.warn({ job: job.id, code: e.code, err: e.message }, 'export failed');
+      if (failed) { await cleanup(); await this.#announce(job.id); }
     } finally {
       clearInterval(timer);
     }
@@ -357,7 +399,7 @@ export class Worker {
   #finish(job, _token, write, outcome, progress) {
     const ok = write();
     if (!ok) { this.log.warn({ job: job.id, outcome }, 'lease lost before the outcome was recorded'); return false; }
-    this.counters[outcome]++;
+    this.counters[outcome] += 1;
     if (outcome === 'succeeded') { this.counters.rows += progress.rows; this.counters.bytes += progress.bytes; }
     return true;
   }

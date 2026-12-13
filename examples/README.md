@@ -10,6 +10,7 @@ Scenario-driven walkthroughs of every feature. Requests to `/v1/*` need `Authori
 | [Progress, cancel and retry](progress-cancel-retry.md) | Job states, polling progress, cancelling a running export, retrying a failed one |
 | [Downloading the file](downloads.md) | Short-lived signed URLs, why the file is private, deleting a job |
 | [Completion e-mails](notifications.md) | `notifyEmail`, the notify template used, what the mail says |
+| [Completion events](completion-events.md) | `export.completed` / `export.failed` to a signed webhook or through atc-webhook-out, verifying the v2 signature |
 | [Worker, failures and recovery](worker.md) | Leases, heartbeats, transient vs permanent errors, resuming from the last page, restarts, shutdown |
 | [Scheduled exports](scheduling.md) | Nightly and weekly exports through atc-scheduler, idempotent runs, picking up the file |
 | [Retention](retention.md) | How long jobs and files are kept |

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { Config } from '../src/config.js';
 import { Database } from '../src/db.js';
 import { ExportService } from '../src/domain/export-service.js';
+import { CompletionEvents } from '../src/net/completion-events.js';
 import { MediaClient } from '../src/net/media-client.js';
 import { Notifier } from '../src/net/notifier.js';
 import { ServiceHttp } from '../src/net/service-http.js';
@@ -38,6 +39,9 @@ export async function fakeUpstream() {
     slowMs: 0,             // delay per /v1/users page
     uploadStatus: 0,       // when set, PUT /v1/files answers this status
     mailStatus: 0,
+    /** @type {{ body: string, headers: import('node:http').IncomingHttpHeaders, url: string }[]} */ hooks: [],
+    hookStatus: 0,         // when set, the completion webhook answers this status
+    /** @type {{ type: string, data: any, idempotencyKey: string|undefined }[]} */ published: [],
     nextFile: 1,
   };
   const server = createServer((req, res) => {
@@ -92,6 +96,18 @@ export async function fakeUpstream() {
     if (urls) return state.files.has(urls[1]) ? json(200, { urls: { original: { url: `http://media.test/files/${urls[1]}/original?sig=x`, expiresAt: '2030-01-01T00:00:00.000Z' } } }) : json(404, { error: { code: 'NOT_FOUND', message: 'no file' } });
     const del = /^\/v1\/files\/([^/]+)$/.exec(p);
     if (del && req.method === 'DELETE') { state.deleted.push(del[1]); if (!state.files.delete(del[1])) return json(404, { error: { code: 'NOT_FOUND', message: 'gone' } }); return res.writeHead(204).end(); }
+    if (p === '/hook' && req.method === 'POST') {
+      let b = '';
+      req.on('data', (c) => { b += c; });
+      req.on('end', () => { state.hooks.push({ body: b, headers: req.headers, url: req.url ?? '' }); if (state.hookStatus) return json(state.hookStatus, {}); json(200, { ok: true }); });
+      return;
+    }
+    if (p === '/v1/events' && req.method === 'POST') {
+      let b = '';
+      req.on('data', (c) => { b += c; });
+      req.on('end', () => { state.published.push({ ...JSON.parse(b), idempotencyKey: req.headers['idempotency-key'] }); json(202, { event: { id: 'evt_1' }, deliveries: 1, duplicate: false }); });
+      return;
+    }
     if (p === '/v1/messages') {
       let b = '';
       req.on('data', (c) => { b += c; });
@@ -129,9 +145,10 @@ export function testSystem(url, overrides, { now = Date.now } = {}) {
   const sources = SourceRegistry.fromConfig(config.sources, { timeoutMs: config.worker.upstreamTimeoutMs, retries: config.worker.requestRetries, sleep: nosleep });
   const media = new MediaClient(http('atc-media', config.media));
   const notifier = new Notifier(config.notify ? http('atc-notify', config.notify) : null, config.appName);
+  const events = new CompletionEvents({ webhook: config.completionWebhook, webhookOut: config.webhookOut ? http('atc-webhook-out', config.webhookOut) : null, timeoutMs: config.worker.upstreamTimeoutMs, retries: config.worker.requestRetries, sleep: nosleep });
   const service = new ExportService({ jobs, sources, media, notifier, options: config.worker, limits: config.limits, now });
-  const worker = new Worker({ jobs, sources, media, notifier, log: silent, options: config.worker, limits: config.limits, now });
-  return { config, db, jobs, sources, media, notifier, service, worker };
+  const worker = new Worker({ jobs, sources, media, notifier, events, log: silent, options: config.worker, limits: config.limits, now });
+  return { config, db, jobs, sources, media, notifier, events, service, worker };
 }
 
 /** Fully wired Fastify app over the fake upstream. @param {string} url @param {Record<string, string>} [overrides] @param {object} [deps] */

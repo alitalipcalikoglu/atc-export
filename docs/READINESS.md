@@ -19,6 +19,12 @@ file is downloaded through a short-lived signed URL; jobs and files are deleted 
   request path; only configured sources are offered.
 - **atc-notify** (`NOTIFY_URL` + `NOTIFY_API_KEY`, optional): completion e-mails (`generic`
   template); a failed mail never fails the job.
+- **Completion receiver** (`COMPLETION_WEBHOOK_URL` + `COMPLETION_WEBHOOK_SECRET`, optional): signed
+  `export.completed` / `export.failed` POST; https, host allowlist (`COMPLETION_WEBHOOK_ALLOWED_HOSTS`, default
+  the URL's host), public addresses unless `COMPLETION_WEBHOOK_ALLOW_PRIVATE=true`, address pinned (core
+  `NetGuard` + `HttpCaller`). A failure is recorded on the job (`completionEvent: failed`), never fails it.
+- **atc-webhook-out** (`WEBHOOK_OUT_URL` + `WEBHOOK_OUT_API_KEY`, optional): the same events published with
+  an `Idempotency-Key`; same failure handling.
 - **atc-audit** (`AUDIT_URL` + `AUDIT_API_KEY`, optional): forwarding of write/download events,
   buffered and off the request path.
 
@@ -28,7 +34,7 @@ SQLite (`node:sqlite`, WAL, `busy_timeout = 5000`) at `DB_PATH` (`./data/export.
 attempts, max_attempts, next_run_at, owner_token, lease_until, cancel_requested, rows, bytes,
 file_id, file_name, error_code, error, notify_status, created_by and timestamps); indexes
 `(status, next_run_at)` and `finished_at`. Migrations: 4 so far (v1 the table, v2 the resume checkpoint
-columns, v3 the `options` column, v4 the `(created_at, id)` list index, v5 the table rebuilt so `format` may be `xlsx`, v6 `checkpoint_spool`); ordered blocks tracked by `user_version`,
+columns, v3 the `options` column, v4 the `(created_at, id)` list index, v5 the table rebuilt so `format` may be `xlsx`, v6 `checkpoint_spool`, v7 `event_status`); ordered blocks tracked by `user_version`,
 snapshot with `VACUUM INTO` before upgrading an existing file, no down migrations. Export bytes are
 never stored here, only in media.
 
@@ -56,7 +62,7 @@ chunk); `BODY_LIMIT` 64 KiB; `RATE_LIMIT_MAX` 600 requests per key per minute; P
 `max_memory_restart` 300 MB.
 
 ## Timeouts
-Source request `UPSTREAM_TIMEOUT_MS` (15 s) per attempt; whole upload `UPLOAD_TIMEOUT_MS` (10 min);
+Source request `UPSTREAM_TIMEOUT_MS` (15 s) per attempt (completion events too); whole upload `UPLOAD_TIMEOUT_MS` (10 min);
 media sign/delete and notify use the upstream timeout. Lease `LEASE_MS` (60 s), heartbeat
 `HEARTBEAT_MS` (15 s, at most half the lease).
 

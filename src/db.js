@@ -95,5 +95,9 @@ export class Database extends CoreDatabase {
     -- names the file it refers to, so the next run copies exactly that one.
     ALTER TABLE jobs ADD COLUMN checkpoint_spool TEXT;
     `,
+    `
+    -- Completion event (export.completed / export.failed) delivery outcome: 'sent' | 'failed' | NULL.
+    ALTER TABLE jobs ADD COLUMN event_status TEXT;
+    `,
   ];
 }

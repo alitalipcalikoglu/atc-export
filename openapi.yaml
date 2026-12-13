@@ -106,7 +106,7 @@ paths:
                   capabilities:
                     type: array
                     items: { type: string }
-                    description: "`csv`, `ndjson`, `xlsx`, `gzip`, `columns`, `leased-worker`, `media-storage`, `email-notification` when notify is configured, and `source:<id>` per configured source."
+                    description: "`csv`, `ndjson`, `xlsx`, `gzip`, `columns`, `leased-worker`, `media-storage`, `email-notification` when notify is configured, `completion-events` when a completion webhook or atc-webhook-out is configured, and `source:<id>` per configured source."
                   schemaVersion: { type: integer, description: "SQLite PRAGMA user_version of the open database." }
                   serviceCore: { type: string, description: "@atc-web/atc-service-core version actually running." }
 
@@ -121,7 +121,8 @@ paths:
         "200":
           description: >
             `export_jobs{status}`, `export_jobs_finished_24h{outcome}`, `export_bytes_24h`,
-            `export_stored_bytes`, `export_jobs_by_source{source}`, `export_worker_events_total{event}`
+            `export_stored_bytes`, `export_jobs_by_source{source}`, `export_worker_events_total{event}` (succeeded,
+            failed, retried, resumed, cancelled, purged, event_sent, event_failed)
             and `export_worker_in_flight` (process-local), `export_process_uptime_seconds`.
           content:
             text/plain:
@@ -502,6 +503,7 @@ components:
         file: { type: [object, "null"], properties: { name: { type: string } } }
         error: { type: [object, "null"], properties: { code: { type: string }, message: { type: string } }, description: "Last error: `UPSTREAM_ERROR`, `MEDIA_ERROR`, `TOO_MANY_ROWS`, `TOO_LARGE`, `INTERRUPTED`." }
         notification: { type: [string, "null"], enum: [pending, sent, failed, null] }
+        completionEvent: { type: [string, "null"], enum: [sent, failed, null], description: "Delivery of `export.completed` / `export.failed` to `COMPLETION_WEBHOOK_URL` and/or atc-webhook-out; `null` when none is configured or the job has not finished." }
         createdBy: { type: string }
         createdAt: { type: string, format: date-time }
         startedAt: { type: [string, "null"], format: date-time }

@@ -10,7 +10,7 @@ import { Ids } from '@atc-web/atc-service-core/ids';
  * crash recovery or another process), a stale worker can no longer change the row.
  */
 export class JobStore {
-  static COLUMNS = 'id, source, format, filters, notify_email, status, attempts, max_attempts, next_run_at, owner_token, lease_until, cancel_requested, rows, bytes, file_id, file_name, error_code, error, notify_status, created_by, created_at, started_at, finished_at, updated_at, checkpoint_cursor, checkpoint_rows, checkpoint_bytes, options, checkpoint_spool';
+  static COLUMNS = 'id, source, format, filters, notify_email, status, attempts, max_attempts, next_run_at, owner_token, lease_until, cancel_requested, rows, bytes, file_id, file_name, error_code, error, notify_status, created_by, created_at, started_at, finished_at, updated_at, checkpoint_cursor, checkpoint_rows, checkpoint_bytes, options, checkpoint_spool, event_status';
 
   /** @param {Database} db */
   constructor(db) {
@@ -37,9 +37,10 @@ export class JobStore {
       expireToFail: db.prepare("UPDATE jobs SET status = 'failed', error_code = 'INTERRUPTED', error = ?, owner_token = NULL, lease_until = NULL, finished_at = ?, updated_at = ? WHERE id = ? AND status = 'running'"),
       cancelQueued: db.prepare("UPDATE jobs SET status = 'cancelled', finished_at = ?, updated_at = ? WHERE id = ? AND status = 'queued'"),
       requestCancel: db.prepare("UPDATE jobs SET cancel_requested = 1, updated_at = ? WHERE id = ? AND status = 'running'"),
-      retry: db.prepare("UPDATE jobs SET status = 'queued', attempts = 0, next_run_at = NULL, cancel_requested = 0, rows = 0, bytes = 0, file_id = NULL, file_name = NULL, error_code = NULL, error = NULL, notify_status = NULL, started_at = NULL, finished_at = NULL, checkpoint_cursor = NULL, checkpoint_rows = NULL, checkpoint_bytes = NULL, checkpoint_spool = NULL, updated_at = ? WHERE id = ? AND status IN ('failed', 'cancelled')"),
+      retry: db.prepare("UPDATE jobs SET status = 'queued', attempts = 0, next_run_at = NULL, cancel_requested = 0, rows = 0, bytes = 0, file_id = NULL, file_name = NULL, error_code = NULL, error = NULL, notify_status = NULL, event_status = NULL, started_at = NULL, finished_at = NULL, checkpoint_cursor = NULL, checkpoint_rows = NULL, checkpoint_bytes = NULL, checkpoint_spool = NULL, updated_at = ? WHERE id = ? AND status IN ('failed', 'cancelled')"),
       delete: db.prepare("DELETE FROM jobs WHERE id = ? AND status <> 'running'"),
       notify: db.prepare('UPDATE jobs SET notify_status = ?, updated_at = ? WHERE id = ?'),
+      event: db.prepare('UPDATE jobs SET event_status = ?, updated_at = ? WHERE id = ?'),
       purgeable: db.prepare(`SELECT ${C} FROM jobs WHERE finished_at IS NOT NULL AND finished_at < ? AND status IN ('succeeded', 'failed', 'cancelled') ORDER BY finished_at LIMIT ?`),
       counts: db.prepare('SELECT status, COUNT(*) AS n FROM jobs GROUP BY status'),
       recent: db.prepare("SELECT status, COUNT(*) AS n, COALESCE(SUM(bytes), 0) AS bytes, COALESCE(SUM(rows), 0) AS rows FROM jobs WHERE finished_at >= ? AND status IN ('succeeded', 'failed', 'cancelled') GROUP BY status"),
@@ -208,6 +209,11 @@ export class JobStore {
   /** @param {string} id @param {'sent'|'failed'} status @param {number} now */
   setNotify(id, status, now) {
     this.stmt.notify.run(status, now, id);
+  }
+
+  /** @param {string} id @param {'sent'|'failed'} status @param {number} now */
+  setEvent(id, status, now) {
+    this.stmt.event.run(status, now, id);
   }
 
   /** @param {number} before @param {number} limit @returns {JobRow[]} */

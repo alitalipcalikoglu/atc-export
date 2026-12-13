@@ -30,6 +30,8 @@ export class Config {
     this.rateLimitMax = v.rateLimitMax;
     this.media = v.media;
     this.notify = v.notify;
+    this.completionWebhook = v.completionWebhook;
+    this.webhookOut = v.webhookOut;
     this.appName = v.appName;
     this.sources = Object.freeze({ ...v.sources });
     this.worker = Object.freeze({ ...v.worker });
@@ -88,6 +90,8 @@ export class Config {
       rateLimitMax: r.integer('RATE_LIMIT_MAX', 600, { min: 1 }),
       media: /** @type {Upstream} */ (media),
       notify: Config.#upstream(r, 'NOTIFY', false),
+      completionWebhook: Config.#completionWebhook(r),
+      webhookOut: Config.#upstream(r, 'WEBHOOK_OUT', false),
       appName: r.optional('EXPORT_APP_NAME') || 'atc-web',
       sources,
       worker: {
@@ -129,6 +133,33 @@ export class Config {
     if (!url || !apiKey) throw new ConfigError(`${prefix}_URL and ${prefix}_API_KEY must be set together`);
     if (apiKey.length < Config.MIN_SECRET_LENGTH) throw new ConfigError(`${prefix}_API_KEY must be at least ${Config.MIN_SECRET_LENGTH} characters`);
     return { url, apiKey };
+  }
+
+  /**
+   * `COMPLETION_WEBHOOK_URL` + `COMPLETION_WEBHOOK_SECRET` (both or neither): https only (http with
+   * `ALLOW_INSECURE_URLS=true`), no credentials in the URL, its host on `COMPLETION_WEBHOOK_ALLOWED_HOSTS`
+   * (default: the URL's own host). Private and loopback addresses only with
+   * `COMPLETION_WEBHOOK_ALLOW_PRIVATE=true` (an internal receiver).
+   * @param {EnvReader} r
+   * @returns {import('./net/completion-events.js').CompletionWebhook|null}
+   */
+  static #completionWebhook(r) {
+    const url = r.url('COMPLETION_WEBHOOK_URL');
+    const secret = r.optional('COMPLETION_WEBHOOK_SECRET');
+    const allowPrivate = r.boolean('COMPLETION_WEBHOOK_ALLOW_PRIVATE', false);
+    const listed = r.list('COMPLETION_WEBHOOK_ALLOWED_HOSTS').map((h) => h.toLowerCase());
+    if (!url && !secret) {
+      if (listed.length || allowPrivate) throw new ConfigError('COMPLETION_WEBHOOK_ALLOWED_HOSTS and COMPLETION_WEBHOOK_ALLOW_PRIVATE need COMPLETION_WEBHOOK_URL');
+      return null;
+    }
+    if (!url || !secret) throw new ConfigError('COMPLETION_WEBHOOK_URL and COMPLETION_WEBHOOK_SECRET must be set together');
+    if (secret.length < Config.MIN_SECRET_LENGTH) throw new ConfigError(`COMPLETION_WEBHOOK_SECRET must be at least ${Config.MIN_SECRET_LENGTH} characters`);
+    const parsed = new URL(url);
+    if (parsed.username || parsed.password) throw new ConfigError('COMPLETION_WEBHOOK_URL must not contain credentials');
+    const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    const allowedHosts = listed.length ? listed : [host];
+    if (!allowedHosts.some((h) => host === h || host.endsWith(`.${h}`))) throw new ConfigError(`COMPLETION_WEBHOOK_URL host "${host}" is not in COMPLETION_WEBHOOK_ALLOWED_HOSTS`);
+    return { url: parsed.href, secret, allowedHosts, allowPrivate, allowHttp: parsed.protocol === 'http:' };
   }
 
   /**

@@ -6,6 +6,7 @@ import { Database } from './db.js';
 import { ExportService } from './domain/export-service.js';
 import { ExportApi } from './http/export-api.js';
 import { MediaClient } from './net/media-client.js';
+import { CompletionEvents } from './net/completion-events.js';
 import { Notifier } from './net/notifier.js';
 import { ServiceHttp } from './net/service-http.js';
 import { SourceRegistry } from './sources/registry.js';
@@ -26,6 +27,7 @@ export class Application {
     this.sources = SourceRegistry.fromConfig(config.sources, { timeoutMs: w.upstreamTimeoutMs, retries: w.requestRetries });
     this.media = new MediaClient(http('atc-media', config.media));
     this.notifier = new Notifier(config.notify ? http('atc-notify', config.notify) : null, config.appName);
+    this.events = new CompletionEvents({ webhook: config.completionWebhook, webhookOut: config.webhookOut ? http('atc-webhook-out', config.webhookOut) : null, timeoutMs: w.upstreamTimeoutMs, retries: w.requestRetries });
     this.service = new ExportService({ jobs: this.jobs, sources: this.sources, media: this.media, notifier: this.notifier, options: w, limits: config.limits, log: /** @type {any} */ (console) });
     /** @type {Worker|null} */
     this.worker = null;
@@ -51,7 +53,7 @@ export class Application {
   async start() {
     const { config } = this;
     // The worker logs through Fastify's logger, so the app is built first with a placeholder worker reference.
-    const worker = new Worker({ jobs: this.jobs, sources: this.sources, media: this.media, notifier: this.notifier, log: console, options: config.worker, limits: config.limits });
+    const worker = new Worker({ jobs: this.jobs, sources: this.sources, media: this.media, notifier: this.notifier, events: this.events, log: console, options: config.worker, limits: config.limits });
     this.worker = worker;
     const api = new ExportApi({ config, audit: this.audit, service: this.service, jobs: this.jobs, sources: this.sources, worker, db: this.db, version: this.version });
     const app = await api.build();
@@ -73,7 +75,7 @@ export class Application {
     this.audit.logger = app.log;
     this.audit.start();
     await app.listen({ port: config.port, host: config.host });
-    app.log.info({ tls: config.tls !== null, sources: Object.keys(config.sources), notify: config.notify !== null }, config.tls ? 'serving HTTPS' : 'serving plain HTTP, terminate TLS at a reverse proxy');
+    app.log.info({ tls: config.tls !== null, sources: Object.keys(config.sources), notify: config.notify !== null, completionEvents: this.events.enabled }, config.tls ? 'serving HTTPS' : 'serving plain HTTP, terminate TLS at a reverse proxy');
     await worker.prepare();
     worker.start();
     if (process.send) process.send('ready'); // PM2 wait_ready
