@@ -49,14 +49,16 @@ export class AuditEventsSource extends Source {
     let rest = '';
     for await (const chunk of /** @type {AsyncIterable<Uint8Array>} */ (/** @type {unknown} */ (res.body))) {
       rest += decoder.decode(chunk, { stream: true });
-      // A line that never ends would otherwise grow without bound; no audit event is anywhere near this.
-      if (rest.length > AuditEventsSource.MAX_LINE_CHARS) throw new ExportError('UPSTREAM_ERROR', `atc-audit sent an NDJSON line over ${AuditEventsSource.MAX_LINE_CHARS} characters`, { transient: false });
       let nl;
       while ((nl = rest.indexOf('\n')) >= 0) {
         const line = rest.slice(0, nl).trim();
         rest = rest.slice(nl + 1);
         if (line) yield this.record(AuditEventsSource.#parse(line));
       }
+      // What is left is one unfinished line: a line that never ends would otherwise grow without
+      // bound (no audit event is anywhere near this). Checked after the complete lines are taken out,
+      // so a large chunk of many short lines is never mistaken for one long line.
+      if (rest.length > AuditEventsSource.MAX_LINE_CHARS) throw new ExportError('UPSTREAM_ERROR', `atc-audit sent an NDJSON line over ${AuditEventsSource.MAX_LINE_CHARS} characters`, { transient: false });
     }
     rest += decoder.decode();
     if (rest.trim()) yield this.record(AuditEventsSource.#parse(rest.trim()));

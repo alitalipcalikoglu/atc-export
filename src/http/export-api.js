@@ -7,6 +7,7 @@ import { Idempotency } from '@atc-web/atc-service-core/idempotency';
 import { ExportError } from '../domain/errors.js';
 import { Actor } from './actor.js';
 import { ApiKeyAuth } from './api-key-auth.js';
+import { Paging } from './paging.js';
 import { Schemas } from './schemas.js';
 import { Views } from './views.js';
 import { AuditMetrics } from '../audit-metrics.js';
@@ -108,10 +109,9 @@ export class ExportApi {
 
     api.get('/exports', { ...read, schema: { querystring: Schemas.listQuery } }, async (request) => {
       const q = /** @type {{ status?: string, source?: string, limit?: string, cursor?: string }} */ (request.query);
-      const limit = q.limit ? Number(q.limit) : 50;
-      const rows = this.jobs.list({ status: q.status, source: q.source, before: q.cursor, limit: limit + 1 });
-      const page = rows.slice(0, limit);
-      return { items: page.map((j) => Views.job(j, days)), nextCursor: rows.length > limit ? page.at(-1)?.id ?? null : null };
+      const limit = Paging.limit(q.limit);
+      const page = Paging.of(this.jobs.list({ status: q.status, source: q.source, after: Paging.after(q.cursor), limit: limit + 1 }), limit);
+      return { items: page.items.map((j) => Views.job(j, days)), nextCursor: page.nextCursor };
     });
 
     api.get('/exports/:id', { ...read, schema: { params: Schemas.idParams } }, async (request) => view(s.get(id(request))));

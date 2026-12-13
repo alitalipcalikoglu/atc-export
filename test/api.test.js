@@ -57,11 +57,16 @@ test('API: create, list, get, download, cancel, retry, delete, stats, metrics', 
   assert.equal(json(await app.inject({ method: 'POST', url: `/v1/exports/${q.id}/cancel`, headers: h })).export.status, 'cancelled');
   assert.equal(json(await app.inject({ method: 'POST', url: `/v1/exports/${q.id}/retry`, headers: h })).export.status, 'queued');
   let list = json(await app.inject({ url: '/v1/exports?limit=1', headers: h }));
-  assert.deepEqual([list.items.map((/** @type {any} */ x) => x.id), list.nextCursor], [[q.id], q.id]);
+  assert.deepEqual(list.items.map((/** @type {any} */ x) => x.id), [q.id]);
+  assert.match(list.nextCursor, /^[A-Za-z0-9_-]+$/, 'an opaque cursor');
   list = json(await app.inject({ url: `/v1/exports?limit=1&cursor=${list.nextCursor}`, headers: h }));
   assert.deepEqual([list.items.map((/** @type {any} */ x) => x.id), list.nextCursor], [[e.id], null]);
   assert.deepEqual(json(await app.inject({ url: '/v1/exports?status=succeeded', headers: h })).items.map((/** @type {any} */ x) => x.id), [e.id]);
   assert.equal((await app.inject({ url: '/v1/exports?status=done', headers: h })).statusCode, 400);
+  for (const bad of ['nope', q.id, Buffer.from('{"at":"x","id":"a"}').toString('base64url')]) {
+    const r = await app.inject({ url: `/v1/exports?cursor=${bad}`, headers: h });
+    assert.deepEqual([r.statusCode, json(r).error.code], [400, 'INVALID_CURSOR'], bad);
+  }
   assert.equal((await app.inject({ url: '/v1/exports/nope', headers: h })).statusCode, 400);
   assert.equal((await app.inject({ url: `/v1/exports/exp_${'0'.repeat(8)}${'a'.repeat(16)}`, headers: h })).statusCode, 404);
 
@@ -129,4 +134,30 @@ test('contract: csv options are stored and echoed; they need format csv; the rol
   assert.equal(json(await app.inject({ method: 'POST', url: '/v1/exports', headers: h, payload: { source: 'atc-auth', format: 'csv', csv: { delimiter: '|' } } })).error.code, 'VALIDATION_FAILED');
   const denied = await app.inject({ method: 'POST', url: '/v1/exports', headers: bearer(READ_KEY), payload: { source: 'not valid', format: 'xls' } });
   assert.equal(denied.statusCode, 403, 'a read key is refused before its invalid body is looked at');
+});
+
+test('regression: delete removes the job row first; a media failure afterwards leaves no dangling job', async (t) => {
+  const { app, worker, media } = await buildApp(up.url);
+  t.after(() => app.close());
+  const h = bearer(RW_KEY);
+  const id = json(await app.inject({ method: 'POST', url: '/v1/exports', headers: h, payload: { source: 'atc-auth', format: 'csv' } })).export.id;
+  await worker.tick();
+  const del = media.delete.bind(media);
+  media.delete = async () => { throw new Error('media down'); };
+  const res = await app.inject({ method: 'DELETE', url: `/v1/exports/${id}`, headers: h });
+  media.delete = del;
+  assert.equal(res.statusCode, 204);
+  assert.equal((await app.inject({ url: `/v1/exports/${id}`, headers: h })).statusCode, 404, 'the row is gone even though the file could not be removed');
+});
+
+test('contract: the list pages by (createdAt, id), so ids whose time part is wider (after 2059) still page in creation order', async (t) => {
+  const { app, jobs } = await buildApp(up.url);
+  t.after(() => app.close());
+  const h = bearer(RW_KEY);
+  const early = jobs.insert({ source: 'atc-auth', format: 'csv', filters: {}, notifyEmail: null, maxAttempts: 1, createdBy: 'x' }, 36 ** 8 - 5);
+  const late = jobs.insert({ source: 'atc-auth', format: 'csv', filters: {}, notifyEmail: null, maxAttempts: 1, createdBy: 'x' }, 36 ** 8 + 5);
+  assert.ok(late.id.length > early.id.length && late.id < early.id, 'as strings the later id sorts before the earlier one');
+  const p1 = json(await app.inject({ url: '/v1/exports?limit=1', headers: h }));
+  const p2 = json(await app.inject({ url: `/v1/exports?limit=1&cursor=${p1.nextCursor}`, headers: h }));
+  assert.deepEqual([p1.items[0].id, p2.items[0].id, p2.nextCursor], [late.id, early.id, null]);
 });

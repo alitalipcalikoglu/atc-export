@@ -51,10 +51,9 @@ export class JobStore {
   static #lastIdMs = 0;
 
   /**
-   * Time-ordered id: lexical order is creation order (strictly, within this process), so it
-   * doubles as the list cursor. The time part only orders; it is not read back as data. Ids compare as strings
-   * (`id < ?`), which is a time order only while the base-36 time part keeps its 8 characters: until
-   * `Ids.TIME36_EIGHT_CHARS_UNTIL` (2059), documented in the README and guarded by a test.
+   * Time-ordered id (the platform's one id format). Lists do not rely on its string order: they page
+   * by `(created_at, id)`, so the base-36 time part growing a character (after
+   * `Ids.TIME36_EIGHT_CHARS_UNTIL`, 2059) changes nothing; `id` only breaks ties within one millisecond.
    * @param {number} now
    */
   static newId(now) {
@@ -80,19 +79,20 @@ export class JobStore {
   }
 
   /**
-   * Newest first.
-   * @param {{ status?: string, source?: string, before?: string, limit: number }} q
+   * Newest first: keyset over `(created_at, id)`, so the order never depends on the width of the
+   * id's base-36 time part. `after` is the position of the last row of the previous page.
+   * @param {{ status?: string, source?: string, after?: { at: number, id: string }, limit: number }} q
    * @returns {JobRow[]}
    */
-  list({ status, source, before, limit }) {
+  list({ status, source, after, limit }) {
     const where = [];
     /** @type {(string|number)[]} */
     const args = [];
     if (status) { where.push('status = ?'); args.push(status); }
     if (source) { where.push('source = ?'); args.push(source); }
-    if (before) { where.push('id < ?'); args.push(before); }
+    if (after) { where.push('(created_at < ? OR (created_at = ? AND id < ?))'); args.push(after.at, after.at, after.id); }
     args.push(limit);
-    return /** @type {JobRow[]} */ (this.db.prepare(`SELECT ${JobStore.COLUMNS} FROM jobs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`).all(...args));
+    return /** @type {JobRow[]} */ (this.db.prepare(`SELECT ${JobStore.COLUMNS} FROM jobs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, id DESC LIMIT ?`).all(...args));
   }
 
   /**

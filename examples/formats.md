@@ -10,7 +10,7 @@ u1,ada@example.com,"Lovelace, Ada",active
 u2,bob@example.com,"Bob ""the builder""",active
 ```
 
-**Formula-injection guard.** A spreadsheet treats a cell starting with `=`, `+`, `-` or `@` as a formula. Every string cell that starts with one of those (also after leading spaces), or with a tab or CR, gets a `'` prefix:
+**Formula-injection guard.** A spreadsheet treats a cell starting with `=`, `+`, `-` or `@` as a formula, and `|` starts a DDE call in older Excel. Every string cell that starts with one of those (also after leading spaces), or with a tab or CR, gets a `'` prefix:
 
 ```
 u3,eve@example.com,'=HYPERLINK("http://evil","click"),active

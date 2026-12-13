@@ -26,8 +26,8 @@ SQLite (`node:sqlite`, WAL, `busy_timeout = 5000`) at `DB_PATH` (`./data/export.
 `/data/export.db`). One table `jobs` (id, source, format, filters JSON, notify_email, status,
 attempts, max_attempts, next_run_at, owner_token, lease_until, cancel_requested, rows, bytes,
 file_id, file_name, error_code, error, notify_status, created_by and timestamps); indexes
-`(status, next_run_at)` and `finished_at`. Migrations: 3 so far (v1 the table, v2 the resume checkpoint
-columns, v3 the `options` column); ordered blocks tracked by `user_version`,
+`(status, next_run_at)` and `finished_at`. Migrations: 4 so far (v1 the table, v2 the resume checkpoint
+columns, v3 the `options` column, v4 the `(created_at, id)` list index); ordered blocks tracked by `user_version`,
 snapshot with `VACUUM INTO` before upgrading an existing file, no down migrations. Export bytes are
 never stored here, only in media.
 
@@ -99,7 +99,7 @@ to sources and media start their own requests (no inbound trace to continue).
 Bearer keys with `read`/`write`/`readwrite`, constant-time comparison. A `read` key can obtain
 download URLs, so it reaches every exported row. Files are private in media and only reachable
 through signed URLs valid `DOWNLOAD_TTL_SEC`. CSV cells are injection-guarded (control characters
-removed, then `=`, `+`, `-`, `@` after optional whitespace, or a leading tab/CR, get a `'` prefix).
+removed, then `=`, `+`, `-`, `@`, `|` after optional whitespace, or a leading tab/CR, get a `'` prefix).
 Filters are validated per source and passed as query parameters only (no path injection; content's
 namespace is pattern-checked and encoded). The service's source keys should be read-only there.
 

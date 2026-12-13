@@ -23,7 +23,7 @@ ecurl $EXPORT/v1/exports/exp_mv7nhnir3b3cab534a3d9f1e
 List and filter:
 
 ```bash
-ecurl "$EXPORT/v1/exports?status=failed&limit=20"     # newest first; pass nextCursor back as cursor
+ecurl "$EXPORT/v1/exports?status=failed&limit=20"     # newest first; pass the opaque nextCursor back as cursor (anything else: 400 INVALID_CURSOR)
 ```
 
 ## Scenario: the wrong filter was used, stop it

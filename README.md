@@ -76,14 +76,14 @@ All `/v1/*` routes and `/metrics` need `Authorization: Bearer <secret>`. Full co
 | POST | `/v1/exports/:id/cancel` | write | Queued: cancelled at once; running: stops at the next heartbeat |
 | POST | `/v1/exports/:id/retry` | write | Failed or cancelled only; starts over |
 | GET | `/v1/exports/:id/download` | read | `{ url, expiresAt }` signed media URL, `DOWNLOAD_TTL_SEC` |
-| DELETE | `/v1/exports/:id` | write | Deletes the media file, then the job; not while running |
+| DELETE | `/v1/exports/:id` | write | Deletes the job, then its media file (a file that cannot be removed then is logged, never a dangling job); not while running |
 | GET | `/v1/stats` | read | Queued, running, last 24 h (succeeded, failed, cancelled, rows, bytes), stored bytes, per source |
 
 Errors are `{ "error": { "code", "message", "details"? } }`: `VALIDATION_FAILED`, `UNKNOWN_SOURCE`, `INVALID_FILTER`, `INVALID_OPTIONS`, `NOTIFY_DISABLED`, `INVALID_CURSOR` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `EXPORT_NOT_FOUND`, `NOT_FOUND` (404); `INVALID_STATE`, `NO_FILE`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `RATE_LIMITED` (429); `MEDIA_ERROR` (502). A job's own `error.code` is one of `UPSTREAM_ERROR`, `MEDIA_ERROR`, `TOO_MANY_ROWS`, `TOO_LARGE`, `INTERRUPTED`. Full contract: [openapi.yaml](openapi.yaml).
 
 ## Conventions
 
-- Lists answer `{ items, nextCursor }`; pass `nextCursor` back as `cursor`. Sources are a complete list (`nextCursor: null`). Exports have `exp_<time><random>` ids (the platform's one id format); the list cursor is the id itself, and its string order is a time order while the base-36 time part keeps 8 characters, until 2059 (`Ids.TIME36_EIGHT_CHARS_UNTIL` in atc-service-core, guarded by a test here). Every source reads its upstream list with `cursor`/`nextCursor`.
+- Lists answer `{ items, nextCursor }`; pass `nextCursor` back as `cursor`. Sources are a complete list (`nextCursor: null`). Exports have `exp_<time><random>` ids (the platform's one id format). Lists page by `(createdAt, id)` with an opaque cursor, so the order does not depend on the width of the id's base-36 time part (it grows a character in 2059, `Ids.TIME36_EIGHT_CHARS_UNTIL`; guarded by a test); a cursor that does not decode is `400 INVALID_CURSOR`. Every source reads its upstream list with `cursor`/`nextCursor`.
 - Export creation, cancel and retry honour `Idempotency-Key`: a repeat with the same key (per API key and caller — the console's `X-Actor` counts — for 24 h) replays the first 2xx answer with `Idempotent-Replayed: true`; another body is `409 IDEMPOTENCY_MISMATCH`.
 
 ## Examples
@@ -123,7 +123,7 @@ Invalid configuration stops the process at start with a readable message.
 
 - Export files are private media files; the only way in is a signed URL valid `DOWNLOAD_TTL_SEC`. Every URL request is an audit event.
 - A `read` key can fetch download URLs and therefore read every exported row. Give it only to callers allowed to see the source data.
-- CSV cells: control characters (except tab, CR, LF) are removed, then string cells starting with `=`, `+`, `-`, `@` (also after leading whitespace) or a tab/CR get a `'` prefix so spreadsheets do not evaluate them. Numbers and booleans are written unchanged.
+- CSV cells: control characters (except tab, CR, LF) are removed, then string cells starting with `=`, `+`, `-`, `@`, `|` (also after leading whitespace) or a tab/CR get a `'` prefix so spreadsheets do not evaluate them. Numbers and booleans are written unchanged.
 - Filters are validated per source and sent as query parameters; content's namespace is pattern-checked and URL-encoded.
 - The service's source keys should be read-only keys on those services. Completion e-mails never contain the download URL.
 

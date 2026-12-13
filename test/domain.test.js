@@ -166,3 +166,20 @@ test('contract: export ids order as strings while the base-36 time part keeps 8 
   assert.equal(c.length, a.length, 'the id keeps its width until the documented date');
   assert.ok(JobStore.newId(Ids.TIME36_EIGHT_CHARS_UNTIL).length > a.length, 'past that date the time part grows by one character: the cursor order would break, which is why the date is documented');
 });
+
+test('regression: an NDJSON line from atc-audit that never ends is capped (MAX_LINE_CHARS), permanently', async () => {
+  const { AuditEventsSource } = await import('../src/sources/adapters.js');
+  const body = `${JSON.stringify({ seq: 1, id: 'e1' })}\n${'x'.repeat(64)}`;
+  const http = /** @type {any} */ ({ request: async () => new Response(body) });
+  const src = new AuditEventsSource(http);
+  const saved = AuditEventsSource.MAX_LINE_CHARS;
+  AuditEventsSource.MAX_LINE_CHARS = 32;
+  try {
+    /** @type {unknown[]} */
+    const seen = [];
+    await assert.rejects(async () => { for await (const r of src.rows({}, new AbortController().signal)) seen.push(r.seq); }, (e) => fails('UPSTREAM_ERROR')(e) && !/** @type {ExportError} */ (e).transient);
+    assert.deepEqual(seen, [1], 'complete lines in the same chunk are read; only the unfinished line counts against the cap');
+  } finally {
+    AuditEventsSource.MAX_LINE_CHARS = saved;
+  }
+});

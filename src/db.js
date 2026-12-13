@@ -45,5 +45,9 @@ export class Database extends CoreDatabase {
     -- Output options chosen at creation: { csv: { delimiter, bom } } for a CSV export, {} otherwise.
     ALTER TABLE jobs ADD COLUMN options TEXT NOT NULL DEFAULT '{}';
     `,
+    `
+    -- List keyset: newest first by creation time, id as the tie-breaker (fixed-width independent).
+    CREATE INDEX jobs_created ON jobs (created_at DESC, id DESC);
+    `,
   ];
 }

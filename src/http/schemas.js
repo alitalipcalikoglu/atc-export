@@ -4,6 +4,8 @@ import { Ids } from '@atc-web/atc-service-core/ids';
 export class Schemas {
   static id = { type: 'string', pattern: Ids.pattern('exp') };
   static source = { type: 'string', pattern: '^atc-[a-z][a-z0-9-]{0,30}$' };
+  /** Opaque list cursor; its content is checked by `Paging` (`400 INVALID_CURSOR`). */
+  static cursor = { type: 'string', minLength: 1, maxLength: 512 };
   static status = { type: 'string', enum: ['queued', 'running', 'succeeded', 'failed', 'cancelled'] };
 
   /** CSV output options; `format` must be `csv` (checked by the service: `400 INVALID_OPTIONS`). */
@@ -22,6 +24,6 @@ export class Schemas {
   static idParams = { type: 'object', properties: { id: Schemas.id }, required: ['id'] };
   static listQuery = {
     type: 'object', additionalProperties: false,
-    properties: { status: Schemas.status, source: Schemas.source, limit: { type: 'string', pattern: '^([1-9]|[1-9][0-9]|100)$' }, cursor: Schemas.id },
+    properties: { status: Schemas.status, source: Schemas.source, limit: { type: 'string', pattern: '^([1-9]|[1-9][0-9]|100)$' }, cursor: Schemas.cursor },
   };
 }
