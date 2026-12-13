@@ -27,7 +27,7 @@ docker build -t atc-export .
 docker run -p 3014:3014 -v atc-export-data:/data --env-file .env atc-export
 ```
 
-atc-media must accept the files: add `text/csv,application/x-ndjson` to its `ALLOWED_TYPES` (opt-in there; `application/gzip` too for `compress: "gzip"`). XLSX files are ZIP archives, which atc-media 1.39 does not recognise: until it sniffs and allows `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`, an XLSX export fails with a permanent `MEDIA_ERROR` and accept uploads of `EXPORT_MAX_BYTES` from this service's key (`KEY_MAX_UPLOAD_BYTES=atc-export:<bytes>`, or a `MAX_UPLOAD_BYTES` at least that large).
+atc-media must accept the files: add `text/csv,application/x-ndjson` to its `ALLOWED_TYPES` (opt-in there; `application/gzip` too for `compress: "gzip"`). XLSX exports need `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` in that list as well (atc-media 1.40 and later recognise the package; an older atc-media refuses it and the job fails with a permanent `MEDIA_ERROR`). Accept uploads of `EXPORT_MAX_BYTES` from this service's key (`KEY_MAX_UPLOAD_BYTES=atc-export:<bytes>`, or a `MAX_UPLOAD_BYTES` at least that large).
 
 Tests and type check:
 
