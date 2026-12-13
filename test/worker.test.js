@@ -255,5 +255,6 @@ test('contract: a CSV export created with csv options is written with the delimi
   assert.equal(Buffer.from(file.body).subarray(0, 3).toString('hex'), 'efbbbf', 'the file starts with the UTF-8 BOM');
   const lines = file.body.slice(1).split('\r\n');
   assert.equal(lines[0], 'id;email;name;status;emailVerified;emailVerifiedAt;lockedUntil;passwordChangedAt;createdAt;updatedAt');
-  assert.match(lines[2], /^u2;user2@example.com;User, "2";/, 'a comma is plain data with a semicolon delimiter');
+  assert.match(lines[2], /^u2;user2@example.com;"User, ""2""";/, 'the quote in the value forces quoting; the comma alone would not');
+  assert.match(lines[1], /^u1;user1@example.com;"'=HYPERLINK\(""x""\)";active;/, 'the formula guard does not depend on the delimiter');
 });
