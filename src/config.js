@@ -21,6 +21,7 @@ export class Config {
     this.trustProxy = v.trustProxy;
     this.tls = v.tls;
     this.audit = v.audit;
+    this.auditDrainMs = v.auditDrainMs;
     this.bodyLimit = v.bodyLimit;
     this.dbPath = v.dbPath;
     this.dbBackupDir = v.dbBackupDir;
@@ -35,6 +36,18 @@ export class Config {
     this.limits = Object.freeze({ ...v.limits });
     Object.freeze(this);
   }
+
+  /** Bound on the in-flight API requests `app.close()` waits for: database work and file streaming, no outbound call. */
+  static REQUEST_DRAIN_MS = 5_000;
+  /** Room for the close calls (server, database) after the drains. */
+  static SHUTDOWN_MARGIN_MS = 5_000;
+
+  /**
+   * Force-exit budget of a graceful shutdown: the worker's drain (`DRAIN_MS`, running exports are
+   * aborted and handed back by then), the request drain, the audit drain budget and a margin for the
+   * close calls. PM2's `kill_timeout` in `ecosystem.config.cjs` must exceed it.
+   */
+  get forceExitMs() { return this.worker.drainMs + Config.REQUEST_DRAIN_MS + this.auditDrainMs + Config.SHUTDOWN_MARGIN_MS; }
 
   /**
    * @param {NodeJS.ProcessEnv} [env]
@@ -66,6 +79,7 @@ export class Config {
       trustProxy: r.boolean('TRUST_PROXY', false),
       tls: certPath ? { certPath, keyPath } : null,
       audit: parseAudit(r),
+      auditDrainMs: r.duration('AUDIT_DRAIN_MS', 5_000, { min: 0, max: 60_000 }),
       bodyLimit: r.integer('BODY_LIMIT', 65_536, { min: 1_024 }),
       dbPath: r.optional('DB_PATH') || './data/export.db',
       dbBackupDir: r.optional('DB_BACKUP_DIR') || undefined,

@@ -42,8 +42,10 @@ probed (a source being down must not take this service out of rotation).
 ## Graceful shutdown
 `SIGTERM`/`SIGINT`: worker stops claiming and aborts running exports, handing them back to the
 queue without counting the attempt (bounded by `DRAIN_MS`, default 10 s, max 25 s) → HTTP drains →
-audit flush → database closes. Force exit at 30 s; PM2 `kill_timeout` 35 s. An aborted upload is
-discarded by media.
+`audit.drain({ timeoutMs: AUDIT_DRAIN_MS })` (keeps delivering the buffered audit events with backoff until the buffer is empty or the budget is spent) → `audit.close()` (one last request per pending batch, no backoff; what still fails is lost and logged once) → database closes. The force-exit budget is derived, not fixed: `Config.forceExitMs` = `DRAIN_MS` (10 000) +
+5 000 (request drain) + `AUDIT_DRAIN_MS` (5 000) + 5 000 margin = 25 000 ms by default; PM2 `kill_timeout`
+is 30 s and must stay above it (`test/shutdown.test.js` checks the default). An unhandled rejection runs
+the same steps and exits 1. An aborted upload is discarded by media.
 
 ## Resource limits
 `EXPORT_MAX_ROWS` (1 000 000), `EXPORT_MAX_BYTES` (256 MiB) per export; `WORKER_CONCURRENCY` (2)

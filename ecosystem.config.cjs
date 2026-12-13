@@ -19,7 +19,10 @@ module.exports = {
       max_memory_restart: '300M',
       wait_ready: true,         // process.send('ready') after listen()
       listen_timeout: 10000,
-      kill_timeout: 35000,      // SIGTERM: worker hands running exports back (DRAIN_MS, max 25 s), HTTP drains; internal force-exit at 30 s
+      // SIGTERM: worker hands running exports back (DRAIN_MS), HTTP drains, audit drain, close. Must exceed the service's own
+      // force-exit (Config.forceExitMs = DRAIN_MS + 5000 request drain + AUDIT_DRAIN_MS + 5000 margin = 10 000 + 5 000 + 5 000
+      // + 5 000 = 25 000 ms with the default .env); raise it when you raise DRAIN_MS (max 25 000) or AUDIT_DRAIN_MS.
+      kill_timeout: 30000,
       merge_logs: true,
       env: { NODE_ENV: 'production' },
     },
