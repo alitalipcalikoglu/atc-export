@@ -73,7 +73,7 @@ export class ExportApi {
     registerInfo(app, {
       service: 'atc-export',
       version: this.version,
-      capabilities: ['csv', 'ndjson', 'leased-worker', 'media-storage', ...(config.notify ? ['email-notification'] : []), ...this.sources.list().map((s) => `source:${s.id}`)],
+      capabilities: ['csv', 'ndjson', 'xlsx', 'gzip', 'columns', 'leased-worker', 'media-storage', ...(config.notify ? ['email-notification'] : []), ...this.sources.list().map((s) => `source:${s.id}`)],
       schemaVersion: this.db.schemaVersion,
     });
     await app.register((api) => this.#registerV1(api), { prefix: '/v1' });

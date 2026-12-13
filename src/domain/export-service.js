@@ -1,10 +1,20 @@
 import { ExportError } from './errors.js';
 
 /** @typedef {import('../types.js').JobRow} JobRow */
+/**
+ * @typedef {object} ExportInput
+ * @property {string} source
+ * @property {import('../types.js').Format} format
+ * @property {unknown} [filters]
+ * @property {import('../types.js').CsvOptions} [csv]
+ * @property {{ key: string, header?: string }[]} [columns]
+ * @property {'gzip'} [compress]
+ * @property {string} [notifyEmail]
+ */
 
 /** API-side operations on export jobs. The worker does the exporting. */
 export class ExportService {
-  static FORMATS = ['csv', 'ndjson'];
+  static FORMATS = ['csv', 'ndjson', 'xlsx'];
 
   /**
    * @param {object} deps
@@ -36,18 +46,51 @@ export class ExportService {
   }
 
   /**
-   * @param {{ source: string, format: 'csv'|'ndjson', filters?: unknown, csv?: import('../types.js').CsvOptions, notifyEmail?: string }} input
+   * @param {ExportInput} input
    * @param {string} actor
    * @param {import('../types.js').KeyRole} [role]  The caller's role; personal-data sources need `admin`.
    */
   create(input, actor, role = 'admin') {
+    const { source, filters, options, notifyEmail } = this.validate(input, role);
+    return this.jobs.insert({ source: source.id, format: input.format, filters, options, notifyEmail, maxAttempts: this.options.maxAttempts, createdBy: actor }, this.now());
+  }
+
+  /**
+   * Everything an export request is checked against, shared by `POST /v1/exports` and schedules:
+   * the source and its role rule, filters, notify, and the output options of the format.
+   * @param {ExportInput} input
+   * @param {import('../types.js').KeyRole} role
+   */
+  validate(input, role) {
     const source = this.sources.get(input.source);
     if (source.personal && role !== 'admin') throw new ExportError('FORBIDDEN', `${source.id} holds personal data; exporting it needs an admin key`);
+    if (!ExportService.FORMATS.includes(input.format)) throw new ExportError('INVALID_OPTIONS', `format must be one of ${ExportService.FORMATS.join(', ')}`);
     const filters = source.validate(input.filters);
     if (input.notifyEmail && !this.notifier.enabled) throw new ExportError('NOTIFY_DISABLED', 'completion e-mails need NOTIFY_URL and NOTIFY_API_KEY on the export service');
     if (input.csv && input.format !== 'csv') throw new ExportError('INVALID_OPTIONS', 'csv options apply to format "csv" only');
-    const options = input.format === 'csv' ? { csv: { delimiter: input.csv?.delimiter ?? ',', bom: input.csv?.bom === true } } : {};
-    return this.jobs.insert({ source: source.id, format: input.format, filters, options, notifyEmail: input.notifyEmail || null, maxAttempts: this.options.maxAttempts, createdBy: actor }, this.now());
+    if (input.compress && input.format === 'xlsx') throw new ExportError('INVALID_OPTIONS', 'an XLSX file is already compressed; compress applies to csv and ndjson');
+    /** @type {import('../types.js').JobOptions} */
+    const options = {};
+    if (input.format === 'csv') options.csv = { delimiter: input.csv?.delimiter ?? ',', bom: input.csv?.bom === true };
+    if (input.columns) options.columns = ExportService.columns(input.columns, source.columns, source.id);
+    if (input.compress) options.compress = input.compress;
+    return { source, filters, options, notifyEmail: input.notifyEmail || null };
+  }
+
+  /**
+   * A column selection: known keys of the source, each once, header defaulting to the key.
+   * @param {{ key: string, header?: string }[]} given @param {string[]} known @param {string} sourceId
+   * @returns {import('../types.js').Column[]}
+   */
+  static columns(given, known, sourceId) {
+    if (!Array.isArray(given) || given.length === 0) throw new ExportError('INVALID_COLUMNS', 'columns must list at least one column', { details: { allowed: known } });
+    const seen = new Set();
+    return given.map(({ key, header }) => {
+      if (!known.includes(key)) throw new ExportError('INVALID_COLUMNS', `${sourceId} has no column "${key}"`, { details: { allowed: known } });
+      if (seen.has(key)) throw new ExportError('INVALID_COLUMNS', `column "${key}" is listed twice`);
+      seen.add(key);
+      return { key, header: header ?? key };
+    });
   }
 
   /** Queued jobs are cancelled at once; a running one stops at its next heartbeat. @param {string} id */

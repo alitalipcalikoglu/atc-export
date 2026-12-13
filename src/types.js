@@ -5,7 +5,15 @@
 /** @typedef {'read'|'write'|'readwrite'|'admin'} KeyRole */
 /** @typedef {{ id: string, secret: string, role: KeyRole }} ApiKey */
 /** @typedef {{ url: string, apiKey: string }} Upstream */
-/** @typedef {'csv'|'ndjson'} Format */
+/** @typedef {'csv'|'ndjson'|'xlsx'} Format */
+/** @typedef {{ key: string, header: string }} Column One output column: the source's field and the header text written for it. */
+/**
+ * Output options chosen at creation, stored as the job's `options` JSON.
+ * @typedef {object} JobOptions
+ * @property {CsvOptions} [csv]         CSV only, defaults filled in.
+ * @property {Column[]} [columns]       A column selection; absent = every column of the source.
+ * @property {'gzip'} [compress]        CSV and NDJSON only: the stored file is gzip (`.csv.gz`, `.ndjson.gz`).
+ */
 /** @typedef {{ delimiter?: ','|';'|'\t', bom?: boolean }} CsvOptions CSV output options: field separator (default `,`) and a UTF-8 byte order mark (default off). */
 /** @typedef {'queued'|'running'|'succeeded'|'failed'|'cancelled'} JobStatus */
 
@@ -61,7 +69,7 @@
  * @property {string} source
  * @property {Format} format
  * @property {string} filters        JSON object.
- * @property {string} options        JSON object: `{ csv?: CsvOptions }`.
+ * @property {string} options        JSON object: {@link JobOptions}.
  * @property {string|null} notify_email
  * @property {JobStatus} status
  * @property {number} attempts

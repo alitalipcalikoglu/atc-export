@@ -18,7 +18,7 @@ test('API: probes, info, openapi, auth and roles', async (t) => {
   assert.equal((await app.inject({ url: '/openapi.yaml' })).body, readFileSync(new URL('../openapi.yaml', import.meta.url), 'utf8'));
   const info = json(await app.inject({ url: '/v1/info' }));
   assert.deepEqual([info.service, info.version, info.apiVersion], ['atc-export', PACKAGE_VERSION, 'v1']);
-  assert.deepEqual(info.capabilities, ['csv', 'ndjson', 'leased-worker', 'media-storage', 'email-notification', 'source:atc-audit', 'source:atc-auth', 'source:atc-content']);
+  assert.deepEqual(info.capabilities, ['csv', 'ndjson', 'xlsx', 'gzip', 'columns', 'leased-worker', 'media-storage', 'email-notification', 'source:atc-audit', 'source:atc-auth', 'source:atc-content']);
   assert.equal((await app.inject({ url: '/v1/exports' })).statusCode, 401);
   assert.equal((await app.inject({ url: '/v1/exports', headers: bearer(WRITE_KEY) })).statusCode, 403);
   assert.equal((await app.inject({ method: 'POST', url: '/v1/exports', headers: bearer(READ_KEY), payload: { source: 'atc-auth', format: 'csv' } })).statusCode, 403);
@@ -39,7 +39,7 @@ test('API: create, list, get, download, cancel, retry, delete, stats, metrics', 
   assert.deepEqual([e.status, e.source, e.format, e.filters, e.notifyEmail, e.progress, e.file, e.createdBy], ['queued', 'atc-auth', 'csv', {}, 'ops@example.com', { rows: 0, bytes: 0 }, null, 'console']);
   assert.equal(json(await app.inject({ method: 'POST', url: '/v1/exports', headers: h, payload: { source: 'atc-flags', format: 'csv' } })).error.code, 'UNKNOWN_SOURCE');
   assert.equal(json(await app.inject({ method: 'POST', url: '/v1/exports', headers: h, payload: { source: 'atc-content', format: 'csv', filters: { locale: 'en' } } })).error.code, 'INVALID_FILTER');
-  assert.equal(json(await app.inject({ method: 'POST', url: '/v1/exports', headers: h, payload: { source: 'atc-auth', format: 'xlsx' } })).error.code, 'VALIDATION_FAILED');
+  assert.equal(json(await app.inject({ method: 'POST', url: '/v1/exports', headers: h, payload: { source: 'atc-auth', format: 'pdf' } })).error.code, 'VALIDATION_FAILED');
   assert.equal(json(await app.inject({ url: `/v1/exports/${e.id}/download`, headers: h })).error.code, 'NO_FILE');
   await worker.tick();
   res = await app.inject({ url: `/v1/exports/${e.id}`, headers: bearer(READ_KEY) });

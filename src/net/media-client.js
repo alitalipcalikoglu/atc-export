@@ -15,14 +15,15 @@ export class MediaClient {
    * @param {string} name
    * @param {AbortSignal} signal
    * @param {number} timeoutMs
+   * @param {string} [contentType] A hint only: media sniffs the stored type from the bytes and the name.
    * @returns {Promise<{ id: string, name: string, size: number }>}
    */
-  async upload(body, name, signal, timeoutMs) {
+  async upload(body, name, signal, timeoutMs, contentType = 'application/octet-stream') {
     let res;
     try {
       res = await this.http.fetch(`${this.http.upstream.url}/v1/files?visibility=private&name=${encodeURIComponent(name)}`, {
         method: 'PUT',
-        headers: { authorization: `Bearer ${this.http.upstream.apiKey}`, 'content-type': 'application/octet-stream' },
+        headers: { authorization: `Bearer ${this.http.upstream.apiKey}`, 'content-type': contentType },
         body: /** @type {any} */ (body), // Node fetch streams an async iterable body chunk by chunk
         // @ts-ignore -- Node's fetch needs duplex for a streamed request body.
         duplex: 'half',

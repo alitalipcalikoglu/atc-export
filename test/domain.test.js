@@ -33,9 +33,9 @@ test('Encoder: RFC 4180 quoting, formula-injection guard, types, control charact
   assert.equal(Encoder.cell('\r@x'), "\"'\r@x\"");
   assert.equal(Encoder.cell('-5'), "'-5", 'a string that looks like a negative number is still a string');
   assert.equal(Encoder.cell({ a: '=1' }), '"{""a"":""=1""}"', 'JSON starts with { so it is never a formula');
-  const csv = new Encoder('csv', ['a', 'b']);
+  const csv = new Encoder('csv', Encoder.allColumns(['a', 'b']));
   assert.equal(csv.header() + csv.line({ a: 1, b: 'x' }), 'a,b\r\n1,x\r\n');
-  const nd = new Encoder('ndjson', ['a']);
+  const nd = new Encoder('ndjson', Encoder.allColumns(['a']));
   assert.equal(nd.header() + nd.line({ a: '=1', z: { n: 1 } }), '{"a":"=1","z":{"n":1}}\n', 'NDJSON is not guarded: it is not opened by spreadsheets');
 });
 
@@ -141,18 +141,18 @@ test('sources: notify messages and suppressions need SOURCE_NOTIFY_*; recipients
 });
 
 test('contract: CSV delimiter and BOM options; cells containing the chosen delimiter are quoted', () => {
-  const plain = new Encoder('csv', ['id', 'name']);
+  const plain = new Encoder('csv', Encoder.allColumns(['id', 'name']));
   assert.equal(plain.header(), 'id,name\r\n');
   assert.equal(plain.line({ id: 1, name: 'a;b' }), '1,a;b\r\n', 'a semicolon is data with the default delimiter');
-  const excel = new Encoder('csv', ['id', 'name'], { delimiter: ';', bom: true });
+  const excel = new Encoder('csv', Encoder.allColumns(['id', 'name']), { delimiter: ';', bom: true });
   assert.equal(excel.header(), '﻿id;name\r\n');
   assert.equal(excel.line({ id: 1, name: 'a;b' }), '1;"a;b"\r\n', 'the chosen delimiter forces quotes');
   assert.equal(excel.line({ id: 2, name: 'a,b' }), '2;a,b\r\n', 'a comma is data with a semicolon delimiter');
   assert.equal(Buffer.from(excel.header()).subarray(0, 3).toString('hex'), 'efbbbf');
-  const tab = new Encoder('csv', ['a'], { delimiter: '\t' });
+  const tab = new Encoder('csv', Encoder.allColumns(['a']), { delimiter: '\t' });
   assert.equal(tab.line({ a: 'x\ty' }), '"x\ty"\r\n');
-  assert.equal(new Encoder('ndjson', ['a'], { delimiter: ';', bom: true }).header(), '', 'options do not touch NDJSON');
-  assert.throws(() => new Encoder('csv', ['a'], /** @type {any} */ ({ delimiter: '|' })), RangeError);
+  assert.equal(new Encoder('ndjson', Encoder.allColumns(['a']), { delimiter: ';', bom: true }).header(), '', 'options do not touch NDJSON');
+  assert.throws(() => new Encoder('csv', Encoder.allColumns(['a']), /** @type {any} */ ({ delimiter: '|' })), RangeError);
 });
 
 test('contract: export ids order as strings while the base-36 time part keeps 8 characters (until 2059)', () => {

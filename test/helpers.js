@@ -1,5 +1,6 @@
 import { mkdtempSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { crc32, inflateRawSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Config } from '../src/config.js';
@@ -27,7 +28,7 @@ export async function fakeUpstream() {
     /** @type {any[]} */ users: Array.from({ length: 7 }, (_, i) => ({ id: `u${i + 1}`, email: `user${i + 1}@example.com`, name: i === 0 ? '=HYPERLINK("x")' : `User, "${i + 1}"`, status: 'active', emailVerified: true, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:00.000Z' })),
     events: Array.from({ length: 3 }, (_, i) => ({ seq: i + 1, id: `e${i + 1}`, at: '2026-01-01T00:00:00.000Z', source: 'atc-auth', action: 'atc-auth.login', outcome: 'success', actor: { type: 'user', id: `u${i}` }, target: null, ip: '1.2.3.4', meta: { n: i } })),
     /** @type {any[]} */ keys: [{ key: 'nav.home', description: 'Home', placeholders: [], values: { en: 'Home', 'tr-CY': 'Ana sayfa' }, mismatched: [], updatedAt: '2026-01-01T00:00:00.000Z' }, { key: 'cart', description: '', placeholders: ['count'], values: { en: '{count} items' }, mismatched: [], updatedAt: '2026-01-01T00:00:00.000Z' }],
-    /** @type {Map<string, { name: string, body: string }>} */ files: new Map(),
+    /** @type {Map<string, { name: string, body: string, raw: Buffer, type: string|undefined }>} */ files: new Map(),
     /** @type {string[]} */ deleted: [],
     /** @type {any[]} */ mails: [],
     /** @type {{ method: string, url: string, auth: string|undefined }[]} */ seen: [],
@@ -81,9 +82,9 @@ export async function fakeUpstream() {
       req.on('end', () => {
         if (state.uploadStatus) return json(state.uploadStatus, { error: { code: 'UNSUPPORTED_TYPE', message: 'no' } });
         const id = `f${state.nextFile++}`;
-        const body = Buffer.concat(chunks).toString();
-        state.files.set(id, { name: String(url.searchParams.get('name')), body });
-        json(201, { file: { id, name: url.searchParams.get('name'), size: Buffer.byteLength(body) } });
+        const raw = Buffer.concat(chunks);
+        state.files.set(id, { name: String(url.searchParams.get('name')), body: raw.toString(), raw, type: req.headers['content-type'] });
+        json(201, { file: { id, name: url.searchParams.get('name'), size: raw.length } });
       });
       return;
     }
@@ -146,4 +147,36 @@ export async function buildApp(url, overrides, deps = {}) {
 /** @param {string} key */
 export function bearer(key) {
   return { authorization: `Bearer ${key}` };
+}
+
+/** Reads a ZIP archive through its central directory and checks every entry's CRC (tests only). */
+export class ZipReader {
+  /** @param {Buffer} buf @returns {Map<string, Buffer>} */
+  static entries(buf) {
+    const end = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    if (end < 0) throw new Error('no end of central directory');
+    const count = buf.readUInt16LE(end + 10);
+    let p = buf.readUInt32LE(end + 16);
+    /** @type {Map<string, Buffer>} */
+    const out = new Map();
+    for (let i = 0; i < count; i++) {
+      if (buf.readUInt32LE(p) !== 0x02014b50) throw new Error('bad central directory entry');
+      const method = buf.readUInt16LE(p + 10);
+      const crc = buf.readUInt32LE(p + 16);
+      const csize = buf.readUInt32LE(p + 20);
+      const usize = buf.readUInt32LE(p + 24);
+      const nameLen = buf.readUInt16LE(p + 28);
+      const extra = buf.readUInt16LE(p + 30);
+      const comment = buf.readUInt16LE(p + 32);
+      const local = buf.readUInt32LE(p + 42);
+      const name = buf.subarray(p + 46, p + 46 + nameLen).toString('utf8');
+      if (buf.readUInt32LE(local) !== 0x04034b50) throw new Error(`bad local header for ${name}`);
+      const dataAt = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
+      const data = method === 8 ? inflateRawSync(buf.subarray(dataAt, dataAt + csize)) : buf.subarray(dataAt, dataAt + csize);
+      if (data.length !== usize || crc32(data) >>> 0 !== crc) throw new Error(`size or CRC mismatch in ${name}`);
+      out.set(name, data);
+      p += 46 + nameLen + extra + comment;
+    }
+    return out;
+  }
 }

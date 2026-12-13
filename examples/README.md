@@ -6,7 +6,7 @@ Scenario-driven walkthroughs of every feature. Requests to `/v1/*` need `Authori
 |---|---|
 | [Starting an export](creating-exports.md) | Source, format, filters, the job you get back, what can be rejected |
 | [Sources and filters](sources.md) | What each source exports, its filters and columns, how to enable a source |
-| [CSV and NDJSON output](formats.md) | Quoting, the formula-injection guard, nested values, empty exports |
+| [CSV, NDJSON and XLSX output](formats.md) | Quoting, the formula-injection guard, XLSX cell types, column selection, gzip, empty exports |
 | [Progress, cancel and retry](progress-cancel-retry.md) | Job states, polling progress, cancelling a running export, retrying a failed one |
 | [Downloading the file](downloads.md) | Short-lived signed URLs, why the file is private, deleting a job |
 | [Completion e-mails](notifications.md) | `notifyEmail`, the notify template used, what the mail says |

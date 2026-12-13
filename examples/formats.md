@@ -1,4 +1,4 @@
-# CSV and NDJSON output
+# CSV, NDJSON and XLSX output
 
 ## CSV
 
@@ -38,9 +38,56 @@ One JSON object per line (`\n`), with the same keys as the CSV columns but neste
 {"seq":1,"id":"e1","at":"2026-10-01T08:00:00.000Z","source":"atc-auth","action":"atc-auth.login","outcome":"failure","actorType":"user","actorId":"u1","meta":{"reason":"bad_password"}}
 ```
 
+## XLSX
+
+```bash
+ecurl -X POST $EXPORT/v1/exports -d '{ "source": "atc-auth", "format": "xlsx" }'
+```
+
+The file is `auth-export-2026-12-13-exp_….xlsx`: a workbook with one sheet named `Export`, the header row in bold and frozen. Cell types follow the values:
+
+| Value | Cell |
+|---|---|
+| finite number (`42`, `-5.25`) | number |
+| `true` / `false` | boolean |
+| ISO UTC date-time (`2026-01-01T12:00:00.000Z`) | date cell, `yyyy-mm-dd hh:mm:ss` |
+| ISO date (`2026-01-01`) | date cell, short date format |
+| any other string, arrays and objects (as JSON) | inline text |
+| `null` / missing | empty cell |
+
+Text is never a formula in XLSX (inline strings are not evaluated), so the CSV `'` guard is not applied. Characters XML cannot carry (control characters, lone surrogates) are dropped, and text longer than 32 767 characters (Excel's cell limit) is cut. Date-times are shown in UTC.
+
+Limits: one sheet holds 1 048 576 rows, so an XLSX export stops at 1 048 575 data rows with `TOO_MANY_ROWS` even when `EXPORT_MAX_ROWS` is higher; the archive is plain ZIP, so it must stay under 4 GiB (`TOO_LARGE`). `csv` options and `compress` are refused with XLSX (`400 INVALID_OPTIONS`).
+
+Pitfall: atc-media must recognise the file. atc-media 1.39 sniffs no ZIP type, so the upload is refused and the job fails with `MEDIA_ERROR` (permanent) until media accepts `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`.
+
+## Choosing columns
+
+```bash
+ecurl -X POST $EXPORT/v1/exports -d '{
+  "source": "atc-auth", "format": "csv",
+  "columns": [{ "key": "email", "header": "E-mail" }, { "key": "createdAt", "header": "Signed up" }, { "key": "status" }]
+}'
+```
+
+```
+E-mail,Signed up,status
+ada@example.com,2026-01-01T00:00:00.000Z,active
+```
+
+The keys are the source's `columns` from `GET /v1/sources`, in the order you want them; `header` renames the header cell (CSV and XLSX) and defaults to the key. NDJSON writes only the chosen keys. An unknown key or a key listed twice is `400 INVALID_COLUMNS` with `details.allowed`. The job echoes `columns` with the headers filled in (`null` when every column is exported).
+
+## gzip
+
+```bash
+ecurl -X POST $EXPORT/v1/exports -d '{ "source": "atc-audit", "format": "ndjson", "compress": "gzip" }'
+```
+
+The stored file is `audit-export-…-exp_….ndjson.gz`, gzip data itself (media stores it as `application/gzip`; no `Content-Encoding` is involved, so a browser saves it as it is). `progress.bytes` is the compressed size once the job succeeded; `EXPORT_MAX_BYTES` counts the uncompressed bytes. atc-media must list `application/gzip` in `ALLOWED_TYPES`. Read it with `gunzip -c file.ndjson.gz | head`.
+
 ## Empty exports
 
-A CSV export with no rows is a file with only the header. An NDJSON export with no rows succeeds with `progress.rows: 0` and no file; `download` answers `409 NO_FILE`.
+A CSV or XLSX export with no rows is a file with only the header. An NDJSON export with no rows succeeds with `progress.rows: 0` and no file; `download` answers `409 NO_FILE`.
 
 ## Limits
 

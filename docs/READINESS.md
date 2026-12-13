@@ -2,14 +2,15 @@
 
 ## Purpose
 `atc-export` turns platform data into files in the background. A job names a source service, a
-format (CSV/NDJSON) and filters; an in-process worker pages through the source's own list API,
+format (CSV/NDJSON/XLSX, CSV and NDJSON optionally gzip), filters and an optional column selection; an in-process worker pages through the source's own list API,
 encodes rows (CSV formula-injection guarded) and streams them into a private atc-media file. The
 file is downloaded through a short-lived signed URL; jobs and files are deleted after
 `EXPORT_RETENTION_DAYS`.
 
 ## Dependencies
 - **atc-media** (`MEDIA_URL` + `MEDIA_API_KEY`, required): destination. Must allow `text/csv` and
-  `application/x-ndjson` (`ALLOWED_TYPES`) and `MAX_UPLOAD_BYTES >= EXPORT_MAX_BYTES`. When it is
+  `application/x-ndjson` (`ALLOWED_TYPES`), `application/gzip` for gzip exports, and recognise XLSX (ZIP) files for
+  XLSX exports (atc-media 1.39 does not: those exports fail with `MEDIA_ERROR`) and `MAX_UPLOAD_BYTES >= EXPORT_MAX_BYTES`. When it is
   down, runs fail transiently and are retried; download and delete answer `502 MEDIA_ERROR`.
 - **Sources** (`SOURCE_<NAME>_URL` + `SOURCE_<NAME>_API_KEY`, each optional): atc-audit, atc-auth,
   atc-shortlink, atc-flags, atc-media, atc-content, atc-payments, atc-status, atc-queue,
@@ -27,7 +28,7 @@ SQLite (`node:sqlite`, WAL, `busy_timeout = 5000`) at `DB_PATH` (`./data/export.
 attempts, max_attempts, next_run_at, owner_token, lease_until, cancel_requested, rows, bytes,
 file_id, file_name, error_code, error, notify_status, created_by and timestamps); indexes
 `(status, next_run_at)` and `finished_at`. Migrations: 4 so far (v1 the table, v2 the resume checkpoint
-columns, v3 the `options` column, v4 the `(created_at, id)` list index); ordered blocks tracked by `user_version`,
+columns, v3 the `options` column, v4 the `(created_at, id)` list index, v5 the table rebuilt so `format` may be `xlsx`); ordered blocks tracked by `user_version`,
 snapshot with `VACUUM INTO` before upgrading an existing file, no down migrations. Export bytes are
 never stored here, only in media.
 
@@ -49,7 +50,8 @@ the same steps and exits 1. An aborted upload is discarded by media.
 
 ## Resource limits
 `EXPORT_MAX_ROWS` (1 000 000), `EXPORT_MAX_BYTES` (256 MiB) per export; `WORKER_CONCURRENCY` (2)
-parallel exports; output is streamed in 64 KiB chunks (memory per export: one source page plus one
+parallel exports; XLSX at most 1 048 575 data rows (one sheet), text cells cut at 32 767 characters, files
+under 4 GiB (no ZIP64); output is streamed in 64 KiB chunks (gzip and the XLSX ZIP are produced while uploading) (memory per export: one source page plus one
 chunk); `BODY_LIMIT` 64 KiB; `RATE_LIMIT_MAX` 600 requests per key per minute; PM2
 `max_memory_restart` 300 MB.
 

@@ -7,10 +7,15 @@ export class Views {
     return t === null || t === undefined ? null : new Date(Number(t)).toISOString();
   }
 
+  /** Output options as the API shows them (null when not set). @param {import('../types.js').JobOptions} o */
+  static options(o) {
+    return { csv: o.csv ?? null, columns: o.columns ?? null, compress: o.compress ?? null };
+  }
+
   /** @param {JobRow} j @param {number} retentionDays */
   static job(j, retentionDays) {
     return {
-      id: j.id, source: j.source, format: j.format, filters: JSON.parse(j.filters), csv: JSON.parse(j.options).csv ?? null, notifyEmail: j.notify_email,
+      id: j.id, source: j.source, format: j.format, filters: JSON.parse(j.filters), ...Views.options(JSON.parse(j.options)), notifyEmail: j.notify_email,
       status: j.status, attempts: Number(j.attempts), maxAttempts: Number(j.max_attempts), nextRunAt: Views.iso(j.next_run_at), cancelRequested: j.cancel_requested === 1,
       progress: { rows: Number(j.rows), bytes: Number(j.bytes) },
       file: j.file_id ? { name: j.file_name } : null,

@@ -2,8 +2,11 @@ import { createReadStream } from 'node:fs';
 import { mkdir, open, readdir, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { createGzip } from 'node:zlib';
 import { Encoder } from './domain/encoder.js';
 import { ExportError } from './domain/errors.js';
+import { XlsxPackage } from './output/xlsx-package.js';
+import { ZlibStream } from './output/zlib-stream.js';
 
 /** @typedef {import('./types.js').JobRow} JobRow */
 /** @typedef {import('./types.js').MinimalLogger} MinimalLogger */
@@ -140,6 +143,29 @@ export class Worker {
   }
 
   /**
+   * File extension and the content type sent to media for a format and compression.
+   * @param {import('./types.js').Format} format @param {'gzip'} [compress]
+   */
+  static output(format, compress) {
+    if (format === 'xlsx') return { extension: 'xlsx', contentType: XlsxPackage.CONTENT_TYPE };
+    if (compress === 'gzip') return { extension: `${format}.gz`, contentType: 'application/gzip' };
+    return { extension: format, contentType: format === 'csv' ? 'text/csv' : 'application/x-ndjson' };
+  }
+
+  /**
+   * The upload body: the spool file as it is, gzipped, or wrapped into an XLSX package. Streamed
+   * in {@link CHUNK_BYTES} chunks; nothing is held whole in memory.
+   * @param {string} path @param {import('./types.js').Format} format @param {'gzip'|undefined} compress @param {Date} now
+   * @returns {AsyncIterable<Uint8Array>}
+   */
+  static body(path, format, compress, now) {
+    const spool = /** @type {AsyncIterable<Uint8Array>} */ (/** @type {unknown} */ (createReadStream(path, { highWaterMark: Worker.CHUNK_BYTES })));
+    if (format === 'xlsx') return XlsxPackage.stream(spool, now);
+    if (compress === 'gzip') return ZlibStream.pipe(spool, createGzip());
+    return spool;
+  }
+
+  /**
    * Pages the source into a local spool file, checkpointing after every page, then streams the file
    * to media. A rerun (transient failure, restart, lost lease) truncates the spool to the last
    * checkpoint and continues from the saved cursor instead of reading the source from the start.
@@ -163,7 +189,10 @@ export class Worker {
     try {
       const source = this.sources.get(job.source);
       const filters = /** @type {Record<string, string>} */ (JSON.parse(job.filters));
-      const encoder = new Encoder(job.format, source.columns, JSON.parse(job.options).csv);
+      const opts = /** @type {import('./types.js').JobOptions} */ (JSON.parse(job.options));
+      const encoder = new Encoder(job.format, opts.columns ?? Encoder.allColumns(source.columns), opts.csv, { project: Boolean(opts.columns) });
+      // One worksheet holds 1 048 576 rows, the header included.
+      const maxRows = job.format === 'xlsx' ? Math.min(this.limits.maxRows, Encoder.XLSX_MAX_ROWS - 1) : this.limits.maxRows;
       /** @type {string|null} */ let cursor = null;
       let spooled = false;
       if (job.checkpoint_bytes !== null && source.resumable && await Worker.#truncate(path, Number(job.checkpoint_bytes))) {
@@ -184,7 +213,7 @@ export class Worker {
         const append = async (rows) => {
           let text = '';
           for (const row of rows) {
-            if (++progress.rows > this.limits.maxRows) throw new ExportError('TOO_MANY_ROWS', `export exceeds EXPORT_MAX_ROWS (${this.limits.maxRows}); narrow the filters`);
+            if (++progress.rows > maxRows) throw new ExportError('TOO_MANY_ROWS', maxRows < this.limits.maxRows ? `export exceeds the ${maxRows} data rows of one XLSX sheet; narrow the filters or use CSV` : `export exceeds EXPORT_MAX_ROWS (${this.limits.maxRows}); narrow the filters`);
             text += encoder.line(row);
           }
           const b = Buffer.from(text, 'utf8');
@@ -216,10 +245,11 @@ export class Worker {
         if (this.#finish(job, token, () => this.jobs.succeed(job.id, token, { rows: 0, bytes: 0, fileId: null, fileName: null }, this.now()), 'succeeded', progress)) await cleanup();
         return;
       }
-      const fileName = `${job.source.replace(/^atc-/, '')}-export-${new Date(job.created_at).toISOString().slice(0, 10)}-${job.id}.${job.format}`;
-      const stream = /** @type {AsyncIterable<Uint8Array>} */ (/** @type {unknown} */ (createReadStream(path, { highWaterMark: Worker.CHUNK_BYTES })));
-      const file = await this.media.upload(stream, fileName, signal, this.options.uploadTimeoutMs);
-      const result = { rows: progress.rows, bytes: progress.bytes, fileId: file.id, fileName: file.name };
+      const out = Worker.output(job.format, opts.compress);
+      const fileName = `${job.source.replace(/^atc-/, '')}-export-${new Date(job.created_at).toISOString().slice(0, 10)}-${job.id}.${out.extension}`;
+      const file = await this.media.upload(Worker.body(path, job.format, opts.compress, new Date(this.now())), fileName, signal, this.options.uploadTimeoutMs, out.contentType);
+      // `bytes` is the stored file: the compressed size for gzip and XLSX, the spool size otherwise.
+      const result = { rows: progress.rows, bytes: Number.isSafeInteger(file.size) && file.size > 0 ? file.size : progress.bytes, fileId: file.id, fileName: file.name };
       if (!this.#finish(job, token, () => this.jobs.succeed(job.id, token, result, this.now()), 'succeeded', progress)) {
         // Lease lost after the upload: the new owner will produce its own file, this one is an orphan.
         await this.media.delete(file.id).catch((err) => this.log.warn({ err, fileId: file.id }, 'orphan export file not deleted'));
@@ -301,7 +331,7 @@ export class Worker {
       // Spool files of jobs that are no longer queued or running (deleted rows, crashes between steps).
       const active = this.jobs.activeIds();
       for (const name of await readdir(this.options.spoolDir).catch(() => /** @type {string[]} */ ([]))) {
-        if (!active.has(name.replace(/\.(csv|ndjson)$/, ''))) await rm(join(this.options.spoolDir, name), { force: true }).catch(() => {});
+        if (!active.has(name.split('.')[0])) await rm(join(this.options.spoolDir, name), { force: true }).catch(() => {});
       }
       this.counters.purged += purged;
     } catch (err) {

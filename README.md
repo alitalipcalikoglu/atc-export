@@ -1,6 +1,6 @@
 # atc-export
 
-Background data exports to files. A job names a source service (audit events, users, short links, feature flags, media files, translation keys), a format (CSV or NDJSON) and filters; a durable worker pages through that service's own list API, encodes the rows (CSV formula-injection guarded) and streams them into a private atc-media file. The file is fetched through a short-lived signed URL, an optional e-mail goes out through atc-notify, and jobs and files are deleted after a retention window. HTTP only.
+Background data exports to files. A job names a source service (audit events, users, short links, feature flags, media files, translation keys), a format (CSV, NDJSON or XLSX), filters and optionally a column selection and gzip compression; a durable worker pages through that service's own list API, encodes the rows (CSV formula-injection guarded) and streams them into a private atc-media file. The file is fetched through a short-lived signed URL, an optional e-mail goes out through atc-notify, and jobs and files are deleted after a retention window. HTTP only.
 
 Runtime dependencies: `fastify`, `@fastify/rate-limit`, `@atc-web/atc-service-core`. Storage is SQLite via `node:sqlite` (Node 22.13+). The folder is self-contained: copy it to any host with Node 22 and run.
 
@@ -27,7 +27,7 @@ docker build -t atc-export .
 docker run -p 3014:3014 -v atc-export-data:/data --env-file .env atc-export
 ```
 
-atc-media must accept the files: add `text/csv,application/x-ndjson` to its `ALLOWED_TYPES` (opt-in there) and accept uploads of `EXPORT_MAX_BYTES` from this service's key (`KEY_MAX_UPLOAD_BYTES=atc-export:<bytes>`, or a `MAX_UPLOAD_BYTES` at least that large).
+atc-media must accept the files: add `text/csv,application/x-ndjson` to its `ALLOWED_TYPES` (opt-in there; `application/gzip` too for `compress: "gzip"`). XLSX files are ZIP archives, which atc-media 1.39 does not recognise: until it sniffs and allows `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`, an XLSX export fails with a permanent `MEDIA_ERROR` and accept uploads of `EXPORT_MAX_BYTES` from this service's key (`KEY_MAX_UPLOAD_BYTES=atc-export:<bytes>`, or a `MAX_UPLOAD_BYTES` at least that large).
 
 Tests and type check:
 
@@ -41,6 +41,7 @@ npm run typecheck
 - **Job**: `queued → running → succeeded | failed | cancelled`. Transient failures (network, timeout, 408/429/5xx) send it back to `queued` with a backoff until `MAX_ATTEMPTS`; permanent ones (4xx, caps) fail at once. `retry` queues a failed or cancelled job again from scratch (a failed or cancelled job keeps no checkpoint); `cancel` stops a queued job at once and a running one at its next heartbeat.
 - **Worker**: in-process, `WORKER_CONCURRENCY` jobs at a time. Each claim carries an owner token and a lease that a heartbeat renews; every finishing write is fenced on the token. Expired leases (crash, hang) are reclaimed; on shutdown running jobs go back to the queue.
 - **Output**: written page by page to a local spool file (`SPOOL_DIR`), with a checkpoint (next cursor, rows, bytes) after every page; then streamed in 64 KiB chunks into `PUT /v1/files` of atc-media as a private file. A rerun after a transient failure, a restart or a lost lease truncates the spool to the last checkpoint and continues from the saved cursor, so a large export does not read its source again. `atc-audit` (one streamed response, no pages) starts over. The spool file is removed when the job finishes.
+- **Formats**: CSV (RFC 4180, formula-injection guarded, optional `;`/tab delimiter and BOM), NDJSON, and XLSX (a minimal OOXML workbook written in this repo: one sheet, inline strings, numbers as numbers, ISO dates as date cells, bold frozen header row; at most 1 048 575 data rows). `columns: [{ key, header? }]` picks and orders the source's columns and renames their headers (NDJSON keeps only the picked keys). `compress: "gzip"` stores a CSV or NDJSON export as `.csv.gz` / `.ndjson.gz` (the file itself is gzip, no `Content-Encoding`). `EXPORT_MAX_ROWS` and `EXPORT_MAX_BYTES` count the rows and the uncompressed bytes.
 - **Sources**: only those with `SOURCE_<NAME>_URL` and `SOURCE_<NAME>_API_KEY` are offered (`GET /v1/sources` lists them with their filters and CSV columns).
 
 | Source | Reads | Filters |
@@ -70,7 +71,7 @@ All `/v1/*` routes and `/metrics` need `Authorization: Bearer <secret>`. Full co
 | GET | `/health`, `/ready`, `/v1/info` | none | Liveness, readiness (DB ping, worker state), identity and capabilities |
 | GET | `/metrics` | read | Prometheus text |
 | GET | `/v1/sources` | read | Configured sources, filters, columns |
-| POST | `/v1/exports` | write | `{ source, format: csv\|ndjson, filters?, csv?: { delimiter: ","\|";"\|"\t", bom }, notifyEmail? }` → `202` job |
+| POST | `/v1/exports` | write | `{ source, format: csv\|ndjson\|xlsx, filters?, columns?: [{ key, header? }], compress?: "gzip", csv?: { delimiter: ","\|";"\|"\t", bom }, notifyEmail? }` → `202` job |
 | GET | `/v1/exports` | read | Newest first; `status`, `source`, `limit`, `cursor` |
 | GET | `/v1/exports/:id` | read | Job with progress (`rows`, `bytes`), timestamps, error, notification state, `expiresAt` |
 | POST | `/v1/exports/:id/cancel` | write | Queued: cancelled at once; running: stops at the next heartbeat |
@@ -79,7 +80,7 @@ All `/v1/*` routes and `/metrics` need `Authorization: Bearer <secret>`. Full co
 | DELETE | `/v1/exports/:id` | write | Deletes the job, then its media file (a file that cannot be removed then is logged, never a dangling job); not while running |
 | GET | `/v1/stats` | read | Queued, running, last 24 h (succeeded, failed, cancelled, rows, bytes), stored bytes, per source |
 
-Errors are `{ "error": { "code", "message", "details"? } }`: `VALIDATION_FAILED`, `UNKNOWN_SOURCE`, `INVALID_FILTER`, `INVALID_OPTIONS`, `NOTIFY_DISABLED`, `INVALID_CURSOR` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `EXPORT_NOT_FOUND`, `NOT_FOUND` (404); `INVALID_STATE`, `NO_FILE`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `RATE_LIMITED` (429); `MEDIA_ERROR` (502). A job's own `error.code` is one of `UPSTREAM_ERROR`, `MEDIA_ERROR`, `TOO_MANY_ROWS`, `TOO_LARGE`, `INTERRUPTED`. Full contract: [openapi.yaml](openapi.yaml).
+Errors are `{ "error": { "code", "message", "details"? } }`: `VALIDATION_FAILED`, `UNKNOWN_SOURCE`, `INVALID_FILTER`, `INVALID_OPTIONS`, `INVALID_COLUMNS`, `NOTIFY_DISABLED`, `INVALID_CURSOR` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `EXPORT_NOT_FOUND`, `NOT_FOUND` (404); `INVALID_STATE`, `NO_FILE`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `RATE_LIMITED` (429); `MEDIA_ERROR` (502). A job's own `error.code` is one of `UPSTREAM_ERROR`, `MEDIA_ERROR`, `TOO_MANY_ROWS`, `TOO_LARGE`, `INTERRUPTED`. Full contract: [openapi.yaml](openapi.yaml).
 
 ## Conventions
 
@@ -136,8 +137,9 @@ src/
   worker.js                  claim, lease + heartbeat, encode, stream upload, retries, recovery, retention
   domain/
     export-service.js        create, cancel, retry, delete, download, stats
-    encoder.js               CSV (RFC 4180, injection guard) and NDJSON
+    encoder.js               CSV (RFC 4180, injection guard), NDJSON and XLSX rows
     errors.js                ExportError codes, statuses, transient flag
+  output/                    ZipWriter (streamed deflate ZIP), XlsxPackage (OOXML parts), ZlibStream (gzip/deflate over a stream)
   sources/                   Source base (filters, cursor paging), one adapter per service, registry
   net/                       ServiceHttp (retries), MediaClient (streamed upload, URLs, delete), Notifier
   store/job-store.js         jobs and fenced state transitions
@@ -148,7 +150,7 @@ examples/, docs/READINESS.md
 
 ## Out of scope by design
 
-- Spreadsheet formats (XLSX), compression, encryption at rest beyond what media provides.
+- XLSX beyond one plain sheet (formulas, several sheets, shared strings, column widths, ZIP64 files over 4 GiB), compression other than gzip, encryption at rest beyond what media provides.
 - Scheduled or recurring exports in the service itself: atc-scheduler calls `POST /v1/exports` (see [examples/scheduling.md](examples/scheduling.md)).
 - Exporting a service that has no paged list API, or file contents from media.
 - Resuming an `atc-audit` export mid-run (its source is one streamed response) or an upload mid-file (the spool is uploaded again whole).

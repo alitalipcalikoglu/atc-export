@@ -63,7 +63,7 @@ export class JobStore {
   }
 
   /**
-   * @param {{ source: string, format: string, filters: Record<string, string>, options?: { csv?: import('../types.js').CsvOptions }, notifyEmail: string|null, maxAttempts: number, createdBy: string }} j
+   * @param {{ source: string, format: string, filters: Record<string, string>, options?: import('../types.js').JobOptions, notifyEmail: string|null, maxAttempts: number, createdBy: string }} j
    * @param {number} now
    * @returns {JobRow}
    */

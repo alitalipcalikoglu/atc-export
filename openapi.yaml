@@ -3,8 +3,8 @@ info:
   title: atc-export
   version: "1.0.0"
   description: >
-    Background data exports to files. A job names a source (a platform service), a format (CSV or
-    NDJSON) and optional filters; a durable worker pages through the source's own list API,
+    Background data exports to files. A job names a source (a platform service), a format (CSV,
+    NDJSON or XLSX), optional filters, a column selection and gzip compression; a durable worker pages through the source's own list API,
     encodes the rows and streams them into a private atc-media file, optionally e-mails the
     requester through atc-notify, and the file is fetched through a short-lived signed URL. Jobs
     and their files are deleted after `EXPORT_RETENTION_DAYS`.
@@ -106,7 +106,7 @@ paths:
                   capabilities:
                     type: array
                     items: { type: string }
-                    description: "`csv`, `ndjson`, `leased-worker`, `media-storage`, `email-notification` when notify is configured, and `source:<id>` per configured source."
+                    description: "`csv`, `ndjson`, `xlsx`, `gzip`, `columns`, `leased-worker`, `media-storage`, `email-notification` when notify is configured, and `source:<id>` per configured source."
                   schemaVersion: { type: integer, description: "SQLite PRAGMA user_version of the open database." }
                   serviceCore: { type: string, description: "@atc-web/atc-service-core version actually running." }
 
@@ -181,22 +181,15 @@ paths:
       summary: Queue an export
       description: >
         `filters` are checked against the source's filter list from `GET /v1/sources`
-        (`INVALID_FILTER`). `notifyEmail` needs notify to be configured (`NOTIFY_DISABLED`).
+        (`INVALID_FILTER`), `columns` against its columns (`INVALID_COLUMNS`). `csv` needs `format: csv`
+        and `compress` a CSV or NDJSON format (`INVALID_OPTIONS`). `notifyEmail` needs notify to be
+        configured (`NOTIFY_DISABLED`).
       tags: [exports]
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [source, format]
-              properties:
-                source: { type: string, pattern: "^atc-[a-z][a-z0-9-]{0,30}$" }
-                format: { type: string, enum: [csv, ndjson] }
-                filters: { type: object, maxProperties: 20, additionalProperties: { type: string, maxLength: 254 } }
-                csv: { $ref: "#/components/schemas/CsvOptions" }
-                notifyEmail: { type: string, format: email, maxLength: 254 }
+            schema: { $ref: "#/components/schemas/ExportRequest" }
       responses:
         "202":
           description: Queued.
@@ -358,7 +351,7 @@ components:
       schema: { $ref: "#/components/schemas/ExportId" }
   responses:
     BadRequest:
-      description: "`VALIDATION_FAILED`, `UNKNOWN_SOURCE`, `INVALID_FILTER`, `INVALID_OPTIONS`, `NOTIFY_DISABLED` or `INVALID_CURSOR`."
+      description: "`VALIDATION_FAILED`, `UNKNOWN_SOURCE`, `INVALID_FILTER`, `INVALID_OPTIONS`, `INVALID_COLUMNS`, `NOTIFY_DISABLED` or `INVALID_CURSOR`."
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorEnvelope" }
@@ -409,13 +402,39 @@ components:
               type: string
               description: >-
                 Stable machine-readable error code: `VALIDATION_FAILED`, `UNKNOWN_SOURCE`, `INVALID_FILTER`,
-                `INVALID_OPTIONS`, `NOTIFY_DISABLED`, `INVALID_CURSOR` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403);
+                `INVALID_OPTIONS`, `INVALID_COLUMNS`, `NOTIFY_DISABLED`, `INVALID_CURSOR` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403);
                 `EXPORT_NOT_FOUND`, `NOT_FOUND` (unknown route, 404); `INVALID_STATE`, `NO_FILE`, `IDEMPOTENCY_MISMATCH`,
                 `IDEMPOTENCY_IN_PROGRESS` (409); `RATE_LIMITED` (429); `MEDIA_ERROR` (502, a download whose file atc-media
                 cannot sign). A failed job's own `error.code` is `UPSTREAM_ERROR`, `MEDIA_ERROR`, `TOO_MANY_ROWS`, `TOO_LARGE`
                 or `INTERRUPTED`; it is read from the job, never answered as an HTTP error.
             message: { type: string }
             details: {}
+    Format: { type: string, enum: [csv, ndjson, xlsx], description: "XLSX: one sheet, inline strings, numbers as numbers, ISO dates as date cells, at most 1 048 575 data rows." }
+    Columns:
+      type: array
+      minItems: 1
+      maxItems: 64
+      description: "Column selection in output order: `key` is one of the source's `columns`, `header` renames its header cell (defaults to the key). NDJSON writes only these keys. Unknown or repeated keys: `400 INVALID_COLUMNS`."
+      items:
+        type: object
+        additionalProperties: false
+        required: [key]
+        properties:
+          key: { type: string, minLength: 1, maxLength: 64 }
+          header: { type: string, minLength: 1, maxLength: 200 }
+    Compress: { type: string, enum: [gzip], description: "CSV and NDJSON only: the stored file is gzip (`.csv.gz`, `.ndjson.gz`, media type `application/gzip`); no `Content-Encoding`." }
+    ExportRequest:
+      type: object
+      additionalProperties: false
+      required: [source, format]
+      properties:
+        source: { type: string, pattern: "^atc-[a-z][a-z0-9-]{0,30}$" }
+        format: { $ref: "#/components/schemas/Format" }
+        filters: { type: object, maxProperties: 20, additionalProperties: { type: string, maxLength: 254 } }
+        csv: { $ref: "#/components/schemas/CsvOptions" }
+        columns: { $ref: "#/components/schemas/Columns" }
+        compress: { $ref: "#/components/schemas/Compress" }
+        notifyEmail: { type: string, format: email, maxLength: 254 }
     CsvOptions:
       type: object
       additionalProperties: false
@@ -432,7 +451,7 @@ components:
         id: { type: string }
         label: { type: string }
         personal: { type: boolean, description: "Rows are personal data of people outside the platform (recipient addresses, the suppression list); only an `admin` export key may export this source (`403 FORBIDDEN` otherwise)." }
-        formats: { type: array, items: { type: string, enum: [csv, ndjson] } }
+        formats: { type: array, items: { $ref: "#/components/schemas/Format" } }
         columns: { type: array, items: { type: string } }
         filters:
           type: object
@@ -456,13 +475,19 @@ components:
       properties:
         id: { $ref: "#/components/schemas/ExportId" }
         source: { type: string }
-        format: { type: string, enum: [csv, ndjson] }
+        format: { $ref: "#/components/schemas/Format" }
         filters: { type: object, additionalProperties: { type: string } }
         csv:
           description: The CSV options the export was created with (defaults filled in); `null` for NDJSON.
           oneOf:
             - $ref: "#/components/schemas/CsvOptions"
             - type: "null"
+        columns:
+          description: The column selection with headers filled in; `null` when every column is exported.
+          oneOf:
+            - $ref: "#/components/schemas/Columns"
+            - type: "null"
+        compress: { type: [string, "null"], enum: [gzip, null] }
         notifyEmail: { type: [string, "null"] }
         status: { $ref: "#/components/schemas/Status" }
         attempts: { type: integer }
@@ -473,7 +498,7 @@ components:
           type: object
           properties:
             rows: { type: integer }
-            bytes: { type: integer }
+            bytes: { type: integer, description: "Uncompressed bytes while running; the stored file size once succeeded (compressed for gzip and XLSX)." }
         file: { type: [object, "null"], properties: { name: { type: string } } }
         error: { type: [object, "null"], properties: { code: { type: string }, message: { type: string } }, description: "Last error: `UPSTREAM_ERROR`, `MEDIA_ERROR`, `TOO_MANY_ROWS`, `TOO_LARGE`, `INTERRUPTED`." }
         notification: { type: [string, "null"], enum: [pending, sent, failed, null] }
