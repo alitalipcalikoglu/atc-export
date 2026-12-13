@@ -12,6 +12,9 @@ import { Notifier } from '../src/net/notifier.js';
 import { ServiceHttp } from '../src/net/service-http.js';
 import { SourceRegistry } from '../src/sources/registry.js';
 import { JobStore } from '../src/store/job-store.js';
+import { ScheduleStore } from '../src/store/schedule-store.js';
+import { ScheduleService } from '../src/domain/schedule-service.js';
+import { ScheduleRunner } from '../src/schedule-runner.js';
 import { Worker } from '../src/worker.js';
 
 export const RW_KEY = 'k'.repeat(40);
@@ -147,8 +150,11 @@ export function testSystem(url, overrides, { now = Date.now } = {}) {
   const notifier = new Notifier(config.notify ? http('atc-notify', config.notify) : null, config.appName);
   const events = new CompletionEvents({ webhook: config.completionWebhook, webhookOut: config.webhookOut ? http('atc-webhook-out', config.webhookOut) : null, timeoutMs: config.worker.upstreamTimeoutMs, retries: config.worker.requestRetries, sleep: nosleep });
   const service = new ExportService({ jobs, sources, media, notifier, options: config.worker, limits: config.limits, now });
-  const worker = new Worker({ jobs, sources, media, notifier, events, log: silent, options: config.worker, limits: config.limits, now });
-  return { config, db, jobs, sources, media, notifier, events, service, worker };
+  const scheduleStore = new ScheduleStore(db);
+  const schedules = new ScheduleService({ schedules: scheduleStore, exports: service, max: config.schedules.max, now });
+  const runner = new ScheduleRunner({ schedules: scheduleStore, exports: service, log: silent, enabled: config.schedules.enabled, leaseMs: config.worker.leaseMs, now });
+  const worker = new Worker({ jobs, sources, media, notifier, events, schedules: runner, log: silent, options: config.worker, limits: config.limits, now });
+  return { config, db, jobs, sources, media, notifier, events, service, scheduleStore, schedules, runner, worker };
 }
 
 /** Fully wired Fastify app over the fake upstream. @param {string} url @param {Record<string, string>} [overrides] @param {object} [deps] */

@@ -18,7 +18,7 @@ test('API: probes, info, openapi, auth and roles', async (t) => {
   assert.equal((await app.inject({ url: '/openapi.yaml' })).body, readFileSync(new URL('../openapi.yaml', import.meta.url), 'utf8'));
   const info = json(await app.inject({ url: '/v1/info' }));
   assert.deepEqual([info.service, info.version, info.apiVersion], ['atc-export', PACKAGE_VERSION, 'v1']);
-  assert.deepEqual(info.capabilities, ['csv', 'ndjson', 'xlsx', 'gzip', 'columns', 'leased-worker', 'media-storage', 'email-notification', 'source:atc-audit', 'source:atc-auth', 'source:atc-content']);
+  assert.deepEqual(info.capabilities, ['csv', 'ndjson', 'xlsx', 'gzip', 'columns', 'schedules', 'leased-worker', 'media-storage', 'email-notification', 'source:atc-audit', 'source:atc-auth', 'source:atc-content']);
   assert.equal((await app.inject({ url: '/v1/exports' })).statusCode, 401);
   assert.equal((await app.inject({ url: '/v1/exports', headers: bearer(WRITE_KEY) })).statusCode, 403);
   assert.equal((await app.inject({ method: 'POST', url: '/v1/exports', headers: bearer(READ_KEY), payload: { source: 'atc-auth', format: 'csv' } })).statusCode, 403);

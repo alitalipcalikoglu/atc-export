@@ -30,8 +30,37 @@ export class Schemas {
 
   static create = { type: 'object', additionalProperties: false, required: ['source', 'format'], properties: Schemas.exportProperties };
   static idParams = { type: 'object', properties: { id: Schemas.id }, required: ['id'] };
+
+  static scheduleId = { type: 'string', pattern: Ids.pattern('sch') };
+  static scheduleIdParams = { type: 'object', properties: { id: Schemas.scheduleId }, required: ['id'] };
+  static cron = { type: 'string', minLength: 1, maxLength: 100 };
+  static scheduleName = { type: 'string', minLength: 1, maxLength: 100 };
+  static scheduleCreate = {
+    type: 'object', additionalProperties: false, required: ['cron', 'source', 'format'],
+    properties: { name: Schemas.scheduleName, cron: Schemas.cron, enabled: { type: 'boolean' }, ...Schemas.exportProperties },
+  };
+  /** Any subset; `null` clears `name`, `columns`, `compress` and `notifyEmail`. */
+  static schedulePatch = {
+    type: 'object', additionalProperties: false, minProperties: 1,
+    properties: {
+      name: { anyOf: [Schemas.scheduleName, { type: 'null' }] },
+      cron: Schemas.cron,
+      enabled: { type: 'boolean' },
+      source: Schemas.exportProperties.source,
+      format: Schemas.exportProperties.format,
+      filters: Schemas.exportProperties.filters,
+      csv: Schemas.csv,
+      columns: { anyOf: [Schemas.columns, { type: 'null' }] },
+      compress: { anyOf: [Schemas.exportProperties.compress, { type: 'null' }] },
+      notifyEmail: { anyOf: [Schemas.exportProperties.notifyEmail, { type: 'null' }] },
+    },
+  };
+  static scheduleListQuery = {
+    type: 'object', additionalProperties: false,
+    properties: { enabled: { type: 'string', enum: ['true', 'false'] }, source: Schemas.source, limit: { type: 'string', pattern: '^([1-9]|[1-9][0-9]|100)$' }, cursor: { type: 'string', minLength: 1, maxLength: 512 } },
+  };
   static listQuery = {
     type: 'object', additionalProperties: false,
-    properties: { status: Schemas.status, source: Schemas.source, limit: { type: 'string', pattern: '^([1-9]|[1-9][0-9]|100)$' }, cursor: Schemas.cursor },
+    properties: { status: Schemas.status, source: Schemas.source, scheduleId: { type: 'string', pattern: Ids.pattern('sch') }, limit: { type: 'string', pattern: '^([1-9]|[1-9][0-9]|100)$' }, cursor: Schemas.cursor },
   };
 }

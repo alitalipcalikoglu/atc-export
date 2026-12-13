@@ -63,6 +63,7 @@
  * @property {Record<string, Upstream>} sources  Configured source services by id.
  * @property {WorkerOptions} worker
  * @property {Limits} limits
+ * @property {{ enabled: boolean, max: number }} schedules  The schedule tick (`SCHEDULES_ENABLED`) and the most schedules kept (`SCHEDULES_MAX`).
  */
 
 /**
@@ -96,7 +97,29 @@
  * @property {string|null} checkpoint_cursor  Cursor of the next source page; null with checkpoint_bytes set = every page is spooled.
  * @property {number|null} checkpoint_rows
  * @property {number|null} checkpoint_bytes    Size of the spool file at the checkpoint; null = no checkpoint.
+ * @property {string|null} schedule_id         Schedule that created the job; null for a job created through the API.
  * @property {string|null} checkpoint_spool    Spool file name (`<id>.<owner token>.<format>`) of the run that wrote the checkpoint.
+ */
+
+/**
+ * @typedef {object} ScheduleRow
+ * @property {string} id
+ * @property {string|null} name
+ * @property {string} cron              5-field expression, UTC.
+ * @property {string} source
+ * @property {Format} format
+ * @property {string} filters           JSON object.
+ * @property {string} options           JSON {@link JobOptions}.
+ * @property {string|null} notify_email
+ * @property {number} enabled           1 | 0
+ * @property {number|null} next_run_at  Null while disabled.
+ * @property {number|null} last_run_at
+ * @property {string|null} last_job_id
+ * @property {string|null} last_error   Why the last firing created no job (source gone, previous run still active).
+ * @property {number} runs              Jobs created so far.
+ * @property {string} created_by
+ * @property {number} created_at
+ * @property {number} updated_at
  */
 
 /**

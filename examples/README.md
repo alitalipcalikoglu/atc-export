@@ -12,7 +12,7 @@ Scenario-driven walkthroughs of every feature. Requests to `/v1/*` need `Authori
 | [Completion e-mails](notifications.md) | `notifyEmail`, the notify template used, what the mail says |
 | [Completion events](completion-events.md) | `export.completed` / `export.failed` to a signed webhook or through atc-webhook-out, verifying the v2 signature |
 | [Worker, failures and recovery](worker.md) | Leases, heartbeats, transient vs permanent errors, resuming from the last page, restarts, shutdown |
-| [Scheduled exports](scheduling.md) | Nightly and weekly exports through atc-scheduler, idempotent runs, picking up the file |
+| [Scheduled exports](scheduling.md) | Cron schedules in the service (`/v1/schedules`), skip and catch-up rules, multi-process lease, the atc-scheduler alternative |
 | [Retention](retention.md) | How long jobs and files are kept |
 | [API keys and roles](keys-and-roles.md) | Read, write, readwrite |
 | [Operations](operations.md) | Health, readiness, metrics, stats, PM2, Docker, backups |

@@ -99,5 +99,37 @@ export class Database extends CoreDatabase {
     -- Completion event (export.completed / export.failed) delivery outcome: 'sent' | 'failed' | NULL.
     ALTER TABLE jobs ADD COLUMN event_status TEXT;
     `,
+    `
+    -- Scheduled exports: a cron (5 fields, UTC) and the export it creates as an ordinary job.
+    CREATE TABLE schedules (
+      id           TEXT PRIMARY KEY,
+      name         TEXT,
+      cron         TEXT NOT NULL,
+      source       TEXT NOT NULL,
+      format       TEXT NOT NULL CHECK (format IN ('csv', 'ndjson', 'xlsx')),
+      filters      TEXT NOT NULL DEFAULT '{}',
+      options      TEXT NOT NULL DEFAULT '{}',
+      notify_email TEXT,
+      enabled      INTEGER NOT NULL DEFAULT 1,
+      next_run_at  INTEGER,
+      last_run_at  INTEGER,
+      last_job_id  TEXT,
+      last_error   TEXT,
+      runs         INTEGER NOT NULL DEFAULT 0,
+      created_by   TEXT NOT NULL,
+      created_at   INTEGER NOT NULL,
+      updated_at   INTEGER NOT NULL
+    );
+    CREATE INDEX schedules_due ON schedules (next_run_at) WHERE enabled = 1;
+    CREATE INDEX schedules_created ON schedules (created_at DESC, id DESC);
+    -- Named leases between processes sharing this file (the schedule tick).
+    CREATE TABLE leases (
+      name  TEXT PRIMARY KEY,
+      owner TEXT NOT NULL,
+      until INTEGER NOT NULL
+    );
+    ALTER TABLE jobs ADD COLUMN schedule_id TEXT;
+    CREATE INDEX jobs_schedule ON jobs (schedule_id, created_at DESC) WHERE schedule_id IS NOT NULL;
+    `,
   ];
 }

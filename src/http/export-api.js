@@ -16,7 +16,7 @@ import { AuditMetrics } from '../audit-metrics.js';
 /** @typedef {import('fastify').FastifyInstance} FastifyInstance */
 /** @typedef {import('fastify').FastifyRequest} FastifyRequest */
 
-/** HTTP surface: export jobs (write role to start, cancel, retry, delete; read role to look and download). */
+/** HTTP surface: export jobs and schedules (write role to change, read role to look and download). */
 export class ExportApi {
   static READY_CACHE_MS = 10_000;
 
@@ -24,6 +24,8 @@ export class ExportApi {
    * @param {object} deps
    * @param {Config} deps.config
    * @param {import('../domain/export-service.js').ExportService} deps.service
+   * @param {import('../domain/schedule-service.js').ScheduleService} deps.schedules
+   * @param {import('../schedule-runner.js').ScheduleRunner|null} [deps.runner]
    * @param {import('../store/job-store.js').JobStore} deps.jobs
    * @param {import('../sources/registry.js').SourceRegistry} deps.sources
    * @param {import('../worker.js').Worker} deps.worker
@@ -32,8 +34,10 @@ export class ExportApi {
    * @param {import('../types.js').Logger} [deps.logger]
    * @param {import('@atc-web/atc-service-core/audit').AuditClient} [deps.audit]
    */
-  constructor({ config, audit, service, jobs, sources, worker, db, version, logger }) {
+  constructor({ config, audit, service, schedules, runner = null, jobs, sources, worker, db, version, logger }) {
     this.config = config;
+    this.schedules = schedules;
+    this.runner = runner;
     this.audit = audit;
     this.service = service;
     this.jobs = jobs;
@@ -73,7 +77,7 @@ export class ExportApi {
     registerInfo(app, {
       service: 'atc-export',
       version: this.version,
-      capabilities: ['csv', 'ndjson', 'xlsx', 'gzip', 'columns', 'leased-worker', 'media-storage', ...(config.notify ? ['email-notification'] : []), ...(config.completionWebhook || config.webhookOut ? ['completion-events'] : []), ...this.sources.list().map((s) => `source:${s.id}`)],
+      capabilities: ['csv', 'ndjson', 'xlsx', 'gzip', 'columns', 'schedules', 'leased-worker', 'media-storage', ...(config.notify ? ['email-notification'] : []), ...(config.completionWebhook || config.webhookOut ? ['completion-events'] : []), ...this.sources.list().map((s) => `source:${s.id}`)],
       schemaVersion: this.db.schemaVersion,
     });
     await app.register((api) => this.#registerV1(api), { prefix: '/v1' });
@@ -108,9 +112,9 @@ export class ExportApi {
     });
 
     api.get('/exports', { ...read, schema: { querystring: Schemas.listQuery } }, async (request) => {
-      const q = /** @type {{ status?: string, source?: string, limit?: string, cursor?: string }} */ (request.query);
+      const q = /** @type {{ status?: string, source?: string, scheduleId?: string, limit?: string, cursor?: string }} */ (request.query);
       const limit = Paging.limit(q.limit);
-      const page = Paging.of(this.jobs.list({ status: q.status, source: q.source, after: Paging.after(q.cursor), limit: limit + 1 }), limit);
+      const page = Paging.of(this.jobs.list({ status: q.status, source: q.source, scheduleId: q.scheduleId, after: Paging.after(q.cursor), limit: limit + 1 }), limit);
       return { items: page.items.map((j) => Views.job(j, days)), nextCursor: page.nextCursor };
     });
 
@@ -127,7 +131,34 @@ export class ExportApi {
       return reply.code(204).send();
     });
 
-    api.get('/stats', read, async () => s.stats());
+    api.get('/stats', read, async () => ({ ...s.stats(), schedules: { total: this.schedules.schedules.count(), tick: this.config.schedules.enabled ? 'enabled' : 'disabled' } }));
+
+    const sch = this.schedules;
+    const sview = (/** @type {import('../types.js').ScheduleRow} */ x) => ({ schedule: Views.schedule(x) });
+    const starget = (/** @type {FastifyRequest} */ r) => ({ type: 'schedule', id: id(r) });
+    const smeta = (/** @type {FastifyRequest} */ _r, /** @type {any} */ b) => (b?.schedule ? { source: b.schedule.source, format: b.schedule.format, cron: b.schedule.cron, enabled: b.schedule.enabled, filters: b.schedule.filters, notify: Boolean(b.schedule.notifyEmail) } : undefined);
+
+    api.post('/schedules', { config: { idempotent: true, audit: AuditClient.route('atc-export.schedule.create', (_r, b) => ({ type: 'schedule', id: b.schedule.id }), smeta) }, ...write, schema: { body: Schemas.scheduleCreate } }, async (request, reply) => {
+      const x = sch.create(/** @type {any} */ (request.body), who.of(request), request.apiKey.role);
+      reply.header('location', `/v1/schedules/${x.id}`);
+      return reply.code(201).send(sview(x));
+    });
+
+    api.get('/schedules', { ...read, schema: { querystring: Schemas.scheduleListQuery } }, async (request) => {
+      const q = /** @type {{ enabled?: string, source?: string, limit?: string, cursor?: string }} */ (request.query);
+      const limit = Paging.limit(q.limit);
+      const page = Paging.of(sch.schedules.list({ enabled: q.enabled === undefined ? undefined : q.enabled === 'true', source: q.source, after: Paging.after(q.cursor), limit: limit + 1 }), limit);
+      return { items: page.items.map((x) => Views.schedule(x)), nextCursor: page.nextCursor };
+    });
+
+    api.get('/schedules/:id', { ...read, schema: { params: Schemas.scheduleIdParams } }, async (request) => sview(sch.get(id(request))));
+
+    api.patch('/schedules/:id', { config: { audit: AuditClient.route('atc-export.schedule.update', starget, smeta) }, ...write, schema: { params: Schemas.scheduleIdParams, body: Schemas.schedulePatch } }, async (request) => sview(sch.update(id(request), /** @type {any} */ (request.body), request.apiKey.role)));
+
+    api.delete('/schedules/:id', { config: { audit: AuditClient.route('atc-export.schedule.delete', starget) }, ...write, schema: { params: Schemas.scheduleIdParams } }, async (request, reply) => {
+      sch.delete(id(request));
+      return reply.code(204).send();
+    });
   }
 
   /** @param {FastifyInstance} ops */
@@ -159,6 +190,12 @@ export class ExportApi {
         '# HELP export_worker_events_total Worker outcomes since start (process-local).',
         '# TYPE export_worker_events_total counter',
         ...['succeeded', 'failed', 'retried', 'resumed', 'cancelled', 'purged', 'event_sent', 'event_failed'].map((k) => `export_worker_events_total{event="${k}"} ${c[/** @type {keyof typeof c} */ (k)]}`),
+        '# HELP export_schedules Schedules kept.',
+        '# TYPE export_schedules gauge',
+        `export_schedules ${this.schedules.schedules.count()}`,
+        '# HELP export_schedule_runs_total Schedule firings in this process since start, by result.',
+        '# TYPE export_schedule_runs_total counter',
+        ...['fired', 'skipped', 'failed'].map((k) => `export_schedule_runs_total{result="${k}"} ${this.runner ? this.runner.counters[/** @type {'fired'|'skipped'|'failed'} */ (k)] : 0}`),
         '# HELP export_worker_in_flight Jobs this process is running now.',
         '# TYPE export_worker_in_flight gauge',
         `export_worker_in_flight ${this.worker.inFlight.size}`,

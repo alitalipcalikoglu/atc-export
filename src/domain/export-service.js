@@ -49,10 +49,11 @@ export class ExportService {
    * @param {ExportInput} input
    * @param {string} actor
    * @param {import('../types.js').KeyRole} [role]  The caller's role; personal-data sources need `admin`.
+   * @param {{ scheduleId?: string }} [o]  Set when a schedule creates the job.
    */
-  create(input, actor, role = 'admin') {
+  create(input, actor, role = 'admin', { scheduleId } = {}) {
     const { source, filters, options, notifyEmail } = this.validate(input, role);
-    return this.jobs.insert({ source: source.id, format: input.format, filters, options, notifyEmail, maxAttempts: this.options.maxAttempts, createdBy: actor }, this.now());
+    return this.jobs.insert({ source: source.id, format: input.format, filters, options, notifyEmail, maxAttempts: this.options.maxAttempts, createdBy: actor, scheduleId }, this.now());
   }
 
   /**

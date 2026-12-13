@@ -32,9 +32,12 @@ file is downloaded through a short-lived signed URL; jobs and files are deleted 
 SQLite (`node:sqlite`, WAL, `busy_timeout = 5000`) at `DB_PATH` (`./data/export.db`; Docker
 `/data/export.db`). One table `jobs` (id, source, format, filters JSON, notify_email, status,
 attempts, max_attempts, next_run_at, owner_token, lease_until, cancel_requested, rows, bytes,
-file_id, file_name, error_code, error, notify_status, created_by and timestamps); indexes
-`(status, next_run_at)` and `finished_at`. Migrations: 4 so far (v1 the table, v2 the resume checkpoint
-columns, v3 the `options` column, v4 the `(created_at, id)` list index, v5 the table rebuilt so `format` may be `xlsx`, v6 `checkpoint_spool`, v7 `event_status`); ordered blocks tracked by `user_version`,
+file_id, file_name, error_code, error, notify_status, event_status, schedule_id, created_by and
+timestamps, resume checkpoint, options JSON); indexes `(status, next_run_at)`, `finished_at`,
+`(created_at, id)` and `(schedule_id, created_at)`. Table `schedules` (cron, export spec, enabled,
+next/last run, last job, last error, runs) with indexes on due time and `(created_at, id)`; table
+`leases` (named lease of the schedule tick between processes). Migrations: 4 so far (v1 the table, v2 the resume checkpoint
+columns, v3 the `options` column, v4 the `(created_at, id)` list index, v5 the table rebuilt so `format` may be `xlsx`, v6 `checkpoint_spool`, v7 `event_status`, v8 `schedules`, `leases` and `jobs.schedule_id`); ordered blocks tracked by `user_version`,
 snapshot with `VACUUM INTO` before upgrading an existing file, no down migrations. Export bytes are
 never stored here, only in media.
 
@@ -47,8 +50,10 @@ error: 'a dependency is not ready' }` and logs the cause (never returned: the ro
 probed (a source being down must not take this service out of rotation).
 
 ## Graceful shutdown
-`SIGTERM`/`SIGINT`: worker stops claiming and aborts running exports, handing them back to the
-queue without counting the attempt (bounded by `DRAIN_MS`, default 10 s, max 25 s) → HTTP drains →
+`SIGTERM`/`SIGINT` (core order): HTTP drains (in-flight requests, bounded by 5 s) → the worker stops
+claiming and running the schedule tick, hands the schedule lease back, and aborts running exports,
+handing them back to the queue without counting the attempt; completion events still in delivery are
+awaited in the same window (bounded by `DRAIN_MS`, default 10 s, max 25 s) →
 `audit.drain({ timeoutMs: AUDIT_DRAIN_MS })` (keeps delivering the buffered audit events with backoff until the buffer is empty or the budget is spent) → `audit.close()` (one last request per pending batch, no backoff; what still fails is lost and logged once) → database closes. The force-exit budget is derived, not fixed: `Config.forceExitMs` = `DRAIN_MS` (10 000) +
 5 000 (request drain) + `AUDIT_DRAIN_MS` (5 000) + 5 000 margin = 25 000 ms by default; PM2 `kill_timeout`
 is 30 s and must stay above it (`test/shutdown.test.js` checks the default). An unhandled rejection runs
@@ -73,8 +78,17 @@ max 10 min) until `MAX_ATTEMPTS` (3); permanent errors (4xx, caps) fail at once.
 retried within a run (the stream cannot be replayed); the whole run is. Audit forwarding retries on
 its own timer.
 
+## Scheduled exports
+`SCHEDULES_ENABLED` (true) runs the tick inside the worker loop every 5 s: the process holding the
+`schedules` lease (renewed every tick, `LEASE_MS` long, at least 15 s; handed back at shutdown) turns due
+schedules into ordinary jobs, creating the job and moving the schedule to its next run in one
+transaction fenced on the run time it read (no lost or doubled firing, also across processes). Missed
+runs fire once; a firing whose previous job is still queued or running is skipped; a firing that
+cannot create its job records `lastError`. Cron is 5 fields in UTC. `SCHEDULES_MAX` (100) caps the
+schedules kept (`429 QUOTA_EXCEEDED`).
+
 ## Idempotency
-`POST /v1/exports`, cancel and retry honour `Idempotency-Key` (core `Idempotency`, 24 h, per API key
+`POST /v1/exports`, `POST /v1/schedules`, cancel and retry honour `Idempotency-Key` (core `Idempotency`, 24 h, per API key
 and caller): a repeat replays the first 2xx answer instead of queueing a second job. Without the
 header each create queues a job, and cancel, retry and delete are guarded state transitions (`409
 INVALID_STATE` when repeated). Completion e-mails send the `Idempotency-Key`
@@ -92,7 +106,8 @@ recovered as interrupted.
 
 ## Metrics
 `export_jobs{status}`, `export_jobs_finished_24h{outcome}`, `export_bytes_24h`,
-`export_stored_bytes`, `export_jobs_by_source{source}` (database); `export_worker_events_total{event}`,
+`export_stored_bytes`, `export_jobs_by_source{source}`, `export_schedules` (database);
+`export_schedule_runs_total{result="fired|skipped|failed"}`, `export_worker_events_total{event}`,
 `export_worker_in_flight`, `export_process_uptime_seconds` (process-local).
 
 ## Logging

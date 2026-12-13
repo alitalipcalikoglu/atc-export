@@ -43,9 +43,11 @@ export class Worker {
    * @param {import('./types.js').WorkerOptions} deps.options
    * @param {import('./types.js').Limits} deps.limits
    * @param {import('./net/completion-events.js').CompletionEvents|null} [deps.events]  export.completed / export.failed announcements.
+   * @param {import('./schedule-runner.js').ScheduleRunner|null} [deps.schedules]  The schedule tick, run before each claim.
    * @param {() => number} [deps.now]
    */
-  constructor({ jobs, sources, media, notifier, log, options, limits, events = null, now = Date.now }) {
+  constructor({ jobs, sources, media, notifier, log, options, limits, events = null, schedules = null, now = Date.now }) {
+    this.schedules = schedules;
     this.events = events;
     /** Completion events of jobs finished outside a run (expired leases); awaited by stop() within DRAIN_MS. @type {Set<Promise<void>>} */
     this.announcing = new Set();
@@ -96,6 +98,7 @@ export class Worker {
     this.claiming = false;
     this.abort.abort();
     await this.loop;
+    this.schedules?.stop();
     for (const f of this.inFlight.values()) f.controller.abort('shutdown');
     const drainAbort = new AbortController();
     const outcome = await Promise.race([
@@ -141,6 +144,8 @@ export class Worker {
     this.#announceFailed(reclaimed);
     if (now - this.lastMaintenance >= Worker.MAINTENANCE_INTERVAL_MS) { this.lastMaintenance = now; void this.purge(now); }
     if (!this.claiming) return;
+    // Scheduled exports become ordinary queued jobs first, so this pass can already claim them.
+    if (this.schedules) { try { this.schedules.maybeTick(now); } catch (err) { this.log.error({ err }, 'schedule tick failed'); } }
     // A job still running here is never claimed again by this process, even after its lease expired
     // (an event-loop stall): the fenced old run ends on its next heartbeat and the job is claimed
     // afresh on a later pass. Another process may claim it meanwhile; its run has its own token and

@@ -36,6 +36,7 @@ export class Config {
     this.sources = Object.freeze({ ...v.sources });
     this.worker = Object.freeze({ ...v.worker });
     this.limits = Object.freeze({ ...v.limits });
+    this.schedules = Object.freeze({ ...v.schedules });
     Object.freeze(this);
   }
 
@@ -111,6 +112,10 @@ export class Config {
         maxBytes: r.integer('EXPORT_MAX_BYTES', 268_435_456, { min: 1_024 }),
         retentionDays: r.integer('EXPORT_RETENTION_DAYS', 7, { min: 1 }),
         downloadTtlSec: r.integer('DOWNLOAD_TTL_SEC', 300, { min: 30, max: 86_400 }),
+      },
+      schedules: {
+        enabled: r.boolean('SCHEDULES_ENABLED', true),
+        max: r.integer('SCHEDULES_MAX', 100, { min: 1, max: 10_000 }),
       },
     });
   }

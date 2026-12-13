@@ -11,7 +11,7 @@ info:
 
 
     Auth: every `/v1/*` and `/metrics` route requires `Authorization: Bearer <api-key>` with a
-    `read`, `write` or `readwrite` role (see `ApiKeyAuth`). Every response carries
+    `read`, `write`, `readwrite` or `admin` role (see `ApiKeyAuth`; personal-data sources need `admin`). Every response carries
     `Cache-Control: no-store`.
 servers:
   - url: /
@@ -20,6 +20,7 @@ security:
 tags:
   - name: sources
   - name: exports
+  - name: schedules
   - name: stats
   - name: ops
 paths:
@@ -106,7 +107,7 @@ paths:
                   capabilities:
                     type: array
                     items: { type: string }
-                    description: "`csv`, `ndjson`, `xlsx`, `gzip`, `columns`, `leased-worker`, `media-storage`, `email-notification` when notify is configured, `completion-events` when a completion webhook or atc-webhook-out is configured, and `source:<id>` per configured source."
+                    description: "`csv`, `ndjson`, `xlsx`, `gzip`, `columns`, `schedules`, `leased-worker`, `media-storage`, `email-notification` when notify is configured, `completion-events` when a completion webhook or atc-webhook-out is configured, and `source:<id>` per configured source."
                   schemaVersion: { type: integer, description: "SQLite PRAGMA user_version of the open database." }
                   serviceCore: { type: string, description: "@atc-web/atc-service-core version actually running." }
 
@@ -121,7 +122,8 @@ paths:
         "200":
           description: >
             `export_jobs{status}`, `export_jobs_finished_24h{outcome}`, `export_bytes_24h`,
-            `export_stored_bytes`, `export_jobs_by_source{source}`, `export_worker_events_total{event}` (succeeded,
+            `export_stored_bytes`, `export_jobs_by_source{source}`, `export_schedules`, `export_schedule_runs_total{result}`
+            (fired, skipped, failed; process-local), `export_worker_events_total{event}` (succeeded,
             failed, retried, resumed, cancelled, purged, event_sent, event_failed)
             and `export_worker_in_flight` (process-local), `export_process_uptime_seconds`.
           content:
@@ -158,6 +160,7 @@ paths:
       parameters:
         - { name: status, in: query, schema: { $ref: "#/components/schemas/Status" } }
         - { name: source, in: query, schema: { type: string, pattern: "^atc-[a-z][a-z0-9-]{0,30}$" } }
+        - { name: scheduleId, in: query, schema: { $ref: "#/components/schemas/ScheduleId" }, description: Only jobs this schedule created. }
         - { name: limit, in: query, schema: { type: string, pattern: "^([1-9]|[1-9][0-9]|100)$" }, description: Default 50, max 100. }
         - { name: cursor, in: query, schema: { type: string, minLength: 1, maxLength: 512 }, description: "Opaque `nextCursor` from the previous page (keyset over creation time and id); anything else is `400 INVALID_CURSOR`." }
       responses:
@@ -300,6 +303,131 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "502": { $ref: "#/components/responses/Upstream" }
 
+  /v1/schedules:
+    get:
+      operationId: atc-export.schedules.list
+      summary: List schedules, newest first
+      tags: [schedules]
+      parameters:
+        - { name: enabled, in: query, schema: { type: string, enum: ["true", "false"] } }
+        - { name: source, in: query, schema: { type: string, pattern: "^atc-[a-z][a-z0-9-]{0,30}$" } }
+        - { name: limit, in: query, schema: { type: string, pattern: "^([1-9]|[1-9][0-9]|100)$" }, description: Default 50, max 100. }
+        - { name: cursor, in: query, schema: { type: string, minLength: 1, maxLength: 512 }, description: "Opaque `nextCursor` from the previous page; anything else is `400 INVALID_CURSOR`." }
+      responses:
+        "200":
+          description: One page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Schedule" } }
+                  nextCursor: { type: [string, "null"] }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    post:
+      operationId: atc-export.schedules.create
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      summary: Create a recurring export
+      description: >
+        A 5-field cron (UTC) plus the export body of `POST /v1/exports`, checked the same way when saved
+        (`UNKNOWN_SOURCE`, `INVALID_FILTER`, `INVALID_COLUMNS`, `INVALID_OPTIONS`, `NOTIFY_DISABLED`; personal-data
+        sources need an `admin` key). The worker fires it (one process at a time holds a lease); every firing
+        creates an ordinary job with `scheduleId`. Missed runs fire once; a firing while the previous job is
+        still queued or running is skipped. More than `SCHEDULES_MAX` schedules: `429 QUOTA_EXCEEDED`.
+      tags: [schedules]
+      x-required-role: write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ScheduleRequest" }
+      responses:
+        "201":
+          description: Created.
+          headers:
+            location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScheduleEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/QuotaExceeded" }
+
+  /v1/schedules/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ScheduleIdParam"
+    get:
+      operationId: atc-export.schedules.get
+      summary: One schedule with its next and last run
+      tags: [schedules]
+      responses:
+        "200":
+          description: The schedule.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScheduleEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      operationId: atc-export.schedules.update
+      summary: Change, pause or resume a schedule
+      description: >
+        Any subset of the create fields; `null` clears `name`, `columns`, `compress` and `notifyEmail`. The
+        resulting export is checked again with the caller's role. A new `cron`, or enabling a disabled schedule,
+        counts from now; disabling sets `nextRunAt` to null. Changing `format` drops the stored CSV options unless
+        `csv` is sent.
+      tags: [schedules]
+      x-required-role: write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                name: { type: [string, "null"], minLength: 1, maxLength: 100 }
+                cron: { type: string, minLength: 1, maxLength: 100 }
+                enabled: { type: boolean }
+                source: { type: string, pattern: "^atc-[a-z][a-z0-9-]{0,30}$" }
+                format: { $ref: "#/components/schemas/Format" }
+                filters: { type: object, maxProperties: 20, additionalProperties: { type: string, maxLength: 254 } }
+                csv: { $ref: "#/components/schemas/CsvOptions" }
+                columns: { oneOf: [{ $ref: "#/components/schemas/Columns" }, { type: "null" }] }
+                compress: { oneOf: [{ $ref: "#/components/schemas/Compress" }, { type: "null" }] }
+                notifyEmail: { type: [string, "null"], format: email, maxLength: 254 }
+      responses:
+        "200":
+          description: The schedule after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScheduleEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      operationId: atc-export.schedules.delete
+      summary: Delete a schedule
+      description: Irreversible. Jobs it already created stay, with their `scheduleId`.
+      tags: [schedules]
+      x-required-role: write
+      responses:
+        "204": { description: Deleted. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /v1/stats:
     get:
       operationId: atc-export.stats.get
@@ -312,7 +440,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [queued, running, total, last24h, storedBytes, bySource, sources, retentionDays]
+                required: [queued, running, total, last24h, storedBytes, bySource, sources, retentionDays, schedules]
                 properties:
                   queued: { type: integer }
                   running: { type: integer }
@@ -329,6 +457,11 @@ paths:
                   bySource: { type: object, additionalProperties: { type: object, additionalProperties: { type: integer } } }
                   sources: { type: array, items: { type: string } }
                   retentionDays: { type: integer }
+                  schedules:
+                    type: object
+                    properties:
+                      total: { type: integer }
+                      tick: { type: string, enum: [enabled, disabled], description: "`SCHEDULES_ENABLED` of this process." }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
@@ -345,6 +478,11 @@ components:
       required: false
       description: "Optional. Repeats of this POST with the same key (per API key, 24 h) replay the first 2xx answer with `Idempotent-Replayed: true` instead of running again; the same key with another method, path or body is `409 IDEMPOTENCY_MISMATCH`, while the first still runs `409 IDEMPOTENCY_IN_PROGRESS`."
       schema: { type: string, pattern: '^[A-Za-z0-9._:-]{8,255}$' }
+    ScheduleIdParam:
+      name: id
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/ScheduleId" }
     IdParam:
       name: id
       in: path
@@ -352,7 +490,7 @@ components:
       schema: { $ref: "#/components/schemas/ExportId" }
   responses:
     BadRequest:
-      description: "`VALIDATION_FAILED`, `UNKNOWN_SOURCE`, `INVALID_FILTER`, `INVALID_OPTIONS`, `INVALID_COLUMNS`, `NOTIFY_DISABLED` or `INVALID_CURSOR`."
+      description: "`VALIDATION_FAILED`, `UNKNOWN_SOURCE`, `INVALID_FILTER`, `INVALID_OPTIONS`, `INVALID_COLUMNS`, `INVALID_CRON`, `NOTIFY_DISABLED` or `INVALID_CURSOR`."
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorEnvelope" }
@@ -369,7 +507,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorEnvelope" }
     NotFound:
-      description: "`EXPORT_NOT_FOUND`."
+      description: "`EXPORT_NOT_FOUND` or `SCHEDULE_NOT_FOUND`."
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorEnvelope" }
@@ -383,6 +521,11 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    QuotaExceeded:
+      description: "`QUOTA_EXCEEDED`: `SCHEDULES_MAX` schedules are kept already; or `RATE_LIMITED`."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
     RateLimited:
       description: Per-key rate limit exceeded (`RATE_LIMITED`).
       content:
@@ -390,6 +533,50 @@ components:
           schema: { $ref: "#/components/schemas/ErrorEnvelope" }
   schemas:
     ExportId: { type: string, pattern: "^exp_[0-9a-z]{6,12}[0-9a-f]{16}$" }
+    ScheduleId: { type: string, pattern: "^sch_[0-9a-z]{6,12}[0-9a-f]{16}$" }
+    ScheduleRequest:
+      type: object
+      additionalProperties: false
+      required: [cron, source, format]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        cron: { type: string, minLength: 1, maxLength: 100, description: "5 fields, UTC: `*`, numbers, `a-b`, `*/n`, lists, month/weekday names, `@hourly|@daily|@weekly|@monthly|@yearly`. Invalid or never firing: `400 INVALID_CRON`." }
+        enabled: { type: boolean, default: true }
+        source: { type: string, pattern: "^atc-[a-z][a-z0-9-]{0,30}$" }
+        format: { $ref: "#/components/schemas/Format" }
+        filters: { type: object, maxProperties: 20, additionalProperties: { type: string, maxLength: 254 } }
+        csv: { $ref: "#/components/schemas/CsvOptions" }
+        columns: { $ref: "#/components/schemas/Columns" }
+        compress: { $ref: "#/components/schemas/Compress" }
+        notifyEmail: { type: string, format: email, maxLength: 254 }
+    ScheduleEnvelope:
+      type: object
+      required: [schedule]
+      properties:
+        schedule: { $ref: "#/components/schemas/Schedule" }
+    Schedule:
+      type: object
+      properties:
+        id: { $ref: "#/components/schemas/ScheduleId" }
+        name: { type: [string, "null"] }
+        cron: { type: string }
+        timezone: { type: string, const: UTC }
+        enabled: { type: boolean }
+        source: { type: string }
+        format: { $ref: "#/components/schemas/Format" }
+        filters: { type: object, additionalProperties: { type: string } }
+        csv: { oneOf: [{ $ref: "#/components/schemas/CsvOptions" }, { type: "null" }] }
+        columns: { oneOf: [{ $ref: "#/components/schemas/Columns" }, { type: "null" }] }
+        compress: { type: [string, "null"], enum: [gzip, null] }
+        notifyEmail: { type: [string, "null"] }
+        nextRunAt: { type: [string, "null"], format: date-time, description: Null while disabled. }
+        lastRunAt: { type: [string, "null"], format: date-time }
+        lastJobId: { oneOf: [{ $ref: "#/components/schemas/ExportId" }, { type: "null" }] }
+        lastError: { type: [string, "null"], description: "Why the last firing created no job (skipped while the previous job was active, source no longer configured, ...)." }
+        runs: { type: integer, description: Jobs created so far. }
+        createdBy: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
     Status: { type: string, enum: [queued, running, succeeded, failed, cancelled] }
     ErrorEnvelope:
       type: object
@@ -403,9 +590,9 @@ components:
               type: string
               description: >-
                 Stable machine-readable error code: `VALIDATION_FAILED`, `UNKNOWN_SOURCE`, `INVALID_FILTER`,
-                `INVALID_OPTIONS`, `INVALID_COLUMNS`, `NOTIFY_DISABLED`, `INVALID_CURSOR` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403);
-                `EXPORT_NOT_FOUND`, `NOT_FOUND` (unknown route, 404); `INVALID_STATE`, `NO_FILE`, `IDEMPOTENCY_MISMATCH`,
-                `IDEMPOTENCY_IN_PROGRESS` (409); `RATE_LIMITED` (429); `MEDIA_ERROR` (502, a download whose file atc-media
+                `INVALID_OPTIONS`, `INVALID_COLUMNS`, `INVALID_CRON`, `NOTIFY_DISABLED`, `INVALID_CURSOR` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403);
+                `EXPORT_NOT_FOUND`, `SCHEDULE_NOT_FOUND`, `NOT_FOUND` (unknown route, 404); `INVALID_STATE`, `NO_FILE`, `IDEMPOTENCY_MISMATCH`,
+                `IDEMPOTENCY_IN_PROGRESS` (409); `RATE_LIMITED`, `QUOTA_EXCEEDED` (429); `MEDIA_ERROR` (502, a download whose file atc-media
                 cannot sign). A failed job's own `error.code` is `UPSTREAM_ERROR`, `MEDIA_ERROR`, `TOO_MANY_ROWS`, `TOO_LARGE`
                 or `INTERRUPTED`; it is read from the job, never answered as an HTTP error.
             message: { type: string }
@@ -504,6 +691,7 @@ components:
         error: { type: [object, "null"], properties: { code: { type: string }, message: { type: string } }, description: "Last error: `UPSTREAM_ERROR`, `MEDIA_ERROR`, `TOO_MANY_ROWS`, `TOO_LARGE`, `INTERRUPTED`." }
         notification: { type: [string, "null"], enum: [pending, sent, failed, null] }
         completionEvent: { type: [string, "null"], enum: [sent, failed, null], description: "Delivery of `export.completed` / `export.failed` to `COMPLETION_WEBHOOK_URL` and/or atc-webhook-out; `null` when none is configured or the job has not finished." }
+        scheduleId: { oneOf: [{ $ref: "#/components/schemas/ScheduleId" }, { type: "null" }], description: The schedule that created the job; null for API-created jobs. }
         createdBy: { type: string }
         createdAt: { type: string, format: date-time }
         startedAt: { type: [string, "null"], format: date-time }

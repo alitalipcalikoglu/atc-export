@@ -10,7 +10,7 @@ import { Ids } from '@atc-web/atc-service-core/ids';
  * crash recovery or another process), a stale worker can no longer change the row.
  */
 export class JobStore {
-  static COLUMNS = 'id, source, format, filters, notify_email, status, attempts, max_attempts, next_run_at, owner_token, lease_until, cancel_requested, rows, bytes, file_id, file_name, error_code, error, notify_status, created_by, created_at, started_at, finished_at, updated_at, checkpoint_cursor, checkpoint_rows, checkpoint_bytes, options, checkpoint_spool, event_status';
+  static COLUMNS = 'id, source, format, filters, notify_email, status, attempts, max_attempts, next_run_at, owner_token, lease_until, cancel_requested, rows, bytes, file_id, file_name, error_code, error, notify_status, created_by, created_at, started_at, finished_at, updated_at, checkpoint_cursor, checkpoint_rows, checkpoint_bytes, options, checkpoint_spool, event_status, schedule_id';
 
   /** @param {Database} db */
   constructor(db) {
@@ -18,7 +18,7 @@ export class JobStore {
     const C = JobStore.COLUMNS;
     const fenced = "WHERE id = ? AND owner_token = ? AND status = 'running'";
     this.stmt = {
-      insert: db.prepare('INSERT INTO jobs (id, source, format, filters, options, notify_email, status, max_attempts, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, \'queued\', ?, ?, ?, ?)'),
+      insert: db.prepare('INSERT INTO jobs (id, source, format, filters, options, notify_email, status, max_attempts, created_by, schedule_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, \'queued\', ?, ?, ?, ?, ?)'),
       get: db.prepare(`SELECT ${C} FROM jobs WHERE id = ?`),
       due: db.prepare(`SELECT id FROM jobs WHERE status = 'queued' AND (next_run_at IS NULL OR next_run_at <= ?) ORDER BY id LIMIT ?`),
       start: db.prepare("UPDATE jobs SET status = 'running', attempts = attempts + 1, owner_token = ?, lease_until = ?, started_at = ?, next_run_at = NULL, rows = 0, bytes = 0, updated_at = ? WHERE id = ? AND status = 'queued'"),
@@ -64,13 +64,13 @@ export class JobStore {
   }
 
   /**
-   * @param {{ source: string, format: string, filters: Record<string, string>, options?: import('../types.js').JobOptions, notifyEmail: string|null, maxAttempts: number, createdBy: string }} j
+   * @param {{ source: string, format: string, filters: Record<string, string>, options?: import('../types.js').JobOptions, notifyEmail: string|null, maxAttempts: number, createdBy: string, scheduleId?: string }} j
    * @param {number} now
    * @returns {JobRow}
    */
   insert(j, now) {
     const id = JobStore.newId(now);
-    this.stmt.insert.run(id, j.source, j.format, JSON.stringify(j.filters), JSON.stringify(j.options ?? {}), j.notifyEmail, j.maxAttempts, j.createdBy, now, now);
+    this.stmt.insert.run(id, j.source, j.format, JSON.stringify(j.filters), JSON.stringify(j.options ?? {}), j.notifyEmail, j.maxAttempts, j.createdBy, j.scheduleId ?? null, now, now);
     return /** @type {JobRow} */ (this.get(id));
   }
 
@@ -82,15 +82,16 @@ export class JobStore {
   /**
    * Newest first: keyset over `(created_at, id)`, so the order never depends on the width of the
    * id's base-36 time part. `after` is the position of the last row of the previous page.
-   * @param {{ status?: string, source?: string, after?: { at: number, id: string }, limit: number }} q
+   * @param {{ status?: string, source?: string, scheduleId?: string, after?: { at: number, id: string }, limit: number }} q
    * @returns {JobRow[]}
    */
-  list({ status, source, after, limit }) {
+  list({ status, source, scheduleId, after, limit }) {
     const where = [];
     /** @type {(string|number)[]} */
     const args = [];
     if (status) { where.push('status = ?'); args.push(status); }
     if (source) { where.push('source = ?'); args.push(source); }
+    if (scheduleId) { where.push('schedule_id = ?'); args.push(scheduleId); }
     if (after) { where.push('(created_at < ? OR (created_at = ? AND id < ?))'); args.push(after.at, after.at, after.id); }
     args.push(limit);
     return /** @type {JobRow[]} */ (this.db.prepare(`SELECT ${JobStore.COLUMNS} FROM jobs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, id DESC LIMIT ?`).all(...args));
