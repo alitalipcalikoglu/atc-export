@@ -19,3 +19,21 @@ test('shutdown: forceExitMs is derived from the longest in-flight operation and 
   assert.match(dockerfile, /^STOPSIGNAL SIGTERM$/m);
   assert.match(dockerfile, new RegExp(`stop -t ${Math.ceil(ecosystem.kill_timeout / 1000)}`), 'the Dockerfile names the same stop budget as PM2');
 });
+
+test('shutdown: steps run in the core order app.close → worker.stop → audit.drain → audit.close → db.close', async () => {
+  const { Application } = await import('../src/application.js');
+  const app = new Application(Config.fromEnv(testEnv('http://127.0.0.1:9', { AUDIT_DRAIN_MS: '1234' })));
+  /** @type {string[]} */
+  const calls = [];
+  const spy = (/** @type {string} */ name, /** @type {unknown} */ result = undefined) => async (/** @type {unknown[]} */ ...args) => { calls.push(args.length ? `${name}(${JSON.stringify(args[0])})` : name); return result; };
+  app.db.close();
+  app.app = /** @type {any} */ ({ close: spy('app.close') });
+  app.worker = /** @type {any} */ ({ stop: spy('worker.stop') });
+  app.audit = /** @type {any} */ ({ drain: spy('audit.drain', { pending: 0 }), close: spy('audit.close') });
+  app.db = /** @type {any} */ ({ close: spy('db.close') });
+  /** @type {object[]} */
+  const warned = [];
+  for (const step of app.shutdownSteps({ warn: (o) => warned.push(o) })) await step();
+  assert.deepEqual(calls, ['app.close', 'worker.stop', 'audit.drain({"timeoutMs":1234})', 'audit.close', 'db.close']);
+  assert.equal(warned.length, 0);
+});

@@ -55,6 +55,22 @@ export class Application {
     }
   }
 
+  /**
+   * The ordered shutdown steps (core README "Shutdown order"): HTTP drains, then the worker (which
+   * also runs the schedule tick and hands the schedule lease back), then the audit backlog, then the database.
+   * @param {{ warn: (o: object, m: string) => void }} log
+   * @returns {(() => void|Promise<void>)[]}
+   */
+  shutdownSteps(log) {
+    return [
+      async () => { await this.app?.close(); },
+      async () => { await this.worker?.stop(); },
+      async () => { const left = await this.audit.drain({ timeoutMs: this.config.auditDrainMs }); if (left.pending) log.warn(left, 'audit backlog not delivered within AUDIT_DRAIN_MS; the remaining events are lost'); },
+      () => this.audit.close(),
+      () => this.db.close(),
+    ];
+  }
+
   async start() {
     const { config } = this;
     // The worker logs through Fastify's logger, so the app is built first with a placeholder worker reference.
@@ -70,14 +86,7 @@ export class Application {
       // Order and budget: core README "Shutdown order"; forceExitMs is derived in Config, kill_timeout in ecosystem.config.cjs exceeds it.
       forceExitMs: config.forceExitMs,
       log: app.log,
-      steps: [
-        () => this.app?.close(),
-        // The worker loop also runs the schedule tick: stopping it stops both and hands the schedule lease back.
-        () => this.worker?.stop(),
-        async () => { const left = await this.audit.drain({ timeoutMs: config.auditDrainMs }); if (left.pending) app.log.warn(left, 'audit backlog not delivered within AUDIT_DRAIN_MS; the remaining events are lost'); },
-        () => this.audit.close(),
-        () => this.db.close(),
-      ],
+      steps: this.shutdownSteps(app.log),
     });
     this.shutdown = shutdown;
     this.audit.logger = app.log;
