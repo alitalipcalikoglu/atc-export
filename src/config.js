@@ -46,9 +46,9 @@ export class Config {
   static SHUTDOWN_MARGIN_MS = 5_000;
 
   /**
-   * Force-exit budget of a graceful shutdown: the worker's drain (`DRAIN_MS`, running exports are
-   * aborted and handed back by then), the request drain, the audit drain budget and a margin for the
-   * close calls. PM2's `kill_timeout` in `ecosystem.config.cjs` must exceed it.
+   * Force-exit budget of a graceful shutdown: the request drain, the worker's drain (`DRAIN_MS`: running
+   * exports are aborted and handed back and completion events in delivery abandoned by then; the
+   * schedule tick is synchronous and adds nothing), the audit drain budget and a margin for the close calls. PM2's `kill_timeout` in `ecosystem.config.cjs` must exceed it.
    */
   get forceExitMs() { return this.worker.drainMs + Config.REQUEST_DRAIN_MS + this.auditDrainMs + Config.SHUTDOWN_MARGIN_MS; }
 

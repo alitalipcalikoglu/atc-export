@@ -38,4 +38,4 @@ Both serve the API and both run a worker. A job is claimed in a `BEGIN IMMEDIATE
 
 ## Shutdown
 
-`SIGTERM`: the worker stops claiming, aborts running exports and hands them back to the queue without counting the attempt, waiting at most `DRAIN_MS` (10 s); then HTTP drains and the database closes. PM2's `kill_timeout` (30 s) is above the internal 25 s force exit.
+`SIGTERM`: HTTP drains first (in-flight requests, at most 5 s); then the worker stops claiming and firing schedules (the schedule lease is handed back), aborts running exports and hands them back to the queue without counting the attempt, waiting at most `DRAIN_MS` (10 s); then the audit backlog is delivered (`AUDIT_DRAIN_MS`) and the database closes. PM2's `kill_timeout` (30 s) is above the internal 25 s force exit.

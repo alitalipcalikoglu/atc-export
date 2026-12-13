@@ -183,3 +183,29 @@ test('regression: an NDJSON line from atc-audit that never ends is capped (MAX_L
     AuditEventsSource.MAX_LINE_CHARS = saved;
   }
 });
+
+test('migrations: a v1.39 database (schema 3) upgrades to the current schema with its jobs intact', async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { Database } = await import('../src/db.js');
+  const path = join(mkdtempSync(join(tmpdir(), 'export-migrate-')), 'export.db');
+  class V139 extends Database { static MIGRATIONS = Database.MIGRATIONS.slice(0, 3); }
+  const old = new V139(path);
+  old.prepare("INSERT INTO jobs (id, source, format, filters, status, max_attempts, created_by, created_at, updated_at, options, checkpoint_bytes) VALUES ('exp_old', 'atc-auth', 'csv', '{}', 'succeeded', 3, 'console', 1, 1, '{\"csv\":{\"delimiter\":\";\",\"bom\":true}}', NULL)").run();
+  old.close();
+  const db = new Database(path);
+  try {
+    assert.equal(db.schemaVersion, Database.MIGRATIONS.length);
+    const jobs = new JobStore(db);
+    const row = /** @type {any} */ (jobs.get('exp_old'));
+    assert.deepEqual([row.status, JSON.parse(row.options).csv.delimiter, row.schedule_id, row.event_status, row.checkpoint_spool], ['succeeded', ';', null, null, null]);
+    const x = jobs.insert({ source: 'atc-auth', format: 'xlsx', filters: {}, notifyEmail: null, maxAttempts: 1, createdBy: 'x' }, Date.now());
+    assert.equal(x.format, 'xlsx', 'the rebuilt table accepts xlsx');
+    assert.throws(() => db.prepare("INSERT INTO jobs (id, source, format, filters, status, max_attempts, created_by, created_at, updated_at) VALUES ('exp_bad', 'a', 'pdf', '{}', 'queued', 1, 'x', 1, 1)").run(), /CHECK/);
+    const indexes = /** @type {{ name: string }[]} */ (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'jobs' AND name NOT LIKE 'sqlite_%' ORDER BY name").all()).map((r) => r.name);
+    assert.deepEqual(indexes, ['jobs_created', 'jobs_due', 'jobs_finished', 'jobs_schedule']);
+  } finally {
+    db.close();
+  }
+});
