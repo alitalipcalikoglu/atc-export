@@ -28,7 +28,7 @@ SQLite (`node:sqlite`, WAL, `busy_timeout = 5000`) at `DB_PATH` (`./data/export.
 attempts, max_attempts, next_run_at, owner_token, lease_until, cancel_requested, rows, bytes,
 file_id, file_name, error_code, error, notify_status, created_by and timestamps); indexes
 `(status, next_run_at)` and `finished_at`. Migrations: 4 so far (v1 the table, v2 the resume checkpoint
-columns, v3 the `options` column, v4 the `(created_at, id)` list index, v5 the table rebuilt so `format` may be `xlsx`); ordered blocks tracked by `user_version`,
+columns, v3 the `options` column, v4 the `(created_at, id)` list index, v5 the table rebuilt so `format` may be `xlsx`, v6 `checkpoint_spool`); ordered blocks tracked by `user_version`,
 snapshot with `VACUUM INTO` before upgrading an existing file, no down migrations. Export bytes are
 never stored here, only in media.
 
@@ -106,14 +106,20 @@ Filters are validated per source and passed as query parameters only (no path in
 namespace is pattern-checked and encoded). The service's source keys should be read-only there.
 
 ## Scaling model
-**B — single-node stateful.** One process per SQLite file (`instances: 1`); the worker is in the
-same process. Claims are transactional and fenced, so a second process on the same file would not
-double-run a job, but this topology is not shipped or tested.
+**B — single-node stateful.** One process per SQLite file is what PM2 ships (`instances: 1`); the
+worker is in the same process. Two or more processes on one host may share the file (same `DB_PATH`,
+same `SPOOL_DIR`, own `PORT`; tested with two workers on one database): claims are `BEGIN IMMEDIATE`
+transactions and fenced on the owner token; `inFlight` is keyed by that token and the token is part
+of the spool file name (`<id>.<token>.<format>`), so a stale run and its successor never share a file
+(the successor copies the checkpointed file, the stale run removes its own unless a checkpoint still
+points at it); a process never claims a job it is still running; start-up recovery takes only jobs
+whose lease expired. Different hosts (network filesystems) are not supported.
 
 ## Known failure modes
 - **Media down**: runs fail transiently and retry; after `MAX_ATTEMPTS` the job fails with
   `MEDIA_ERROR`; retention keeps jobs whose file could not be deleted.
 - **Source down or slow**: same retry path; a slow source holds a worker slot up to the timeouts.
 - **Media rejects the type** (ALLOWED_TYPES not extended): permanent `MEDIA_ERROR` on every export.
-- **Killed without shutdown**: running jobs are recovered on the next start (counted as an attempt).
+- **Killed without shutdown**: running jobs are reclaimed once their lease expires (`LEASE_MS`, at start or by
+  the next pass of any worker; counted as an attempt).
 - **Audit source capped**: audit's own `EXPORT_MAX_ROWS` truncates its export silently at that count.

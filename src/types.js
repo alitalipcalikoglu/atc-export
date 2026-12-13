@@ -93,6 +93,7 @@
  * @property {string|null} checkpoint_cursor  Cursor of the next source page; null with checkpoint_bytes set = every page is spooled.
  * @property {number|null} checkpoint_rows
  * @property {number|null} checkpoint_bytes    Size of the spool file at the checkpoint; null = no checkpoint.
+ * @property {string|null} checkpoint_spool    Spool file name (`<id>.<owner token>.<format>`) of the run that wrote the checkpoint.
  */
 
 /**

@@ -39,7 +39,7 @@ npm run typecheck
 ## Model
 
 - **Job**: `queued → running → succeeded | failed | cancelled`. Transient failures (network, timeout, 408/429/5xx) send it back to `queued` with a backoff until `MAX_ATTEMPTS`; permanent ones (4xx, caps) fail at once. `retry` queues a failed or cancelled job again from scratch (a failed or cancelled job keeps no checkpoint); `cancel` stops a queued job at once and a running one at its next heartbeat.
-- **Worker**: in-process, `WORKER_CONCURRENCY` jobs at a time. Each claim carries an owner token and a lease that a heartbeat renews; every finishing write is fenced on the token. Expired leases (crash, hang) are reclaimed; on shutdown running jobs go back to the queue.
+- **Worker**: in-process, `WORKER_CONCURRENCY` jobs at a time. Each claim carries an owner token and a lease that a heartbeat renews; every finishing write is fenced on the token, and the run's spool file is named after it. Expired leases (crash, hang) are reclaimed, at start too (a job whose lease is still live is left to the process renewing it); on shutdown running jobs go back to the queue.
 - **Output**: written page by page to a local spool file (`SPOOL_DIR`), with a checkpoint (next cursor, rows, bytes) after every page; then streamed in 64 KiB chunks into `PUT /v1/files` of atc-media as a private file. A rerun after a transient failure, a restart or a lost lease truncates the spool to the last checkpoint and continues from the saved cursor, so a large export does not read its source again. `atc-audit` (one streamed response, no pages) starts over. The spool file is removed when the job finishes.
 - **Formats**: CSV (RFC 4180, formula-injection guarded, optional `;`/tab delimiter and BOM), NDJSON, and XLSX (a minimal OOXML workbook written in this repo: one sheet, inline strings, numbers as numbers, ISO dates as date cells, bold frozen header row; at most 1 048 575 data rows). `columns: [{ key, header? }]` picks and orders the source's columns and renames their headers (NDJSON keeps only the picked keys). `compress: "gzip"` stores a CSV or NDJSON export as `.csv.gz` / `.ndjson.gz` (the file itself is gzip, no `Content-Encoding`). `EXPORT_MAX_ROWS` and `EXPORT_MAX_BYTES` count the rows and the uncompressed bytes.
 - **Sources**: only those with `SOURCE_<NAME>_URL` and `SOURCE_<NAME>_API_KEY` are offered (`GET /v1/sources` lists them with their filters and CSV columns).
@@ -162,7 +162,7 @@ With `AUDIT_URL` and `AUDIT_API_KEY` set, every completed write request and ever
 
 ## Scaling model
 
-**B — single-node stateful.** One process per SQLite file (`instances: 1`) running the API and the worker. Claims are transactional and fenced; see [docs/READINESS.md](docs/READINESS.md).
+**B — single-node stateful.** The shipped PM2 file runs one process (`instances: 1`) with the API and the worker. Several processes may share one SQLite file on the same host (same `DB_PATH` and `SPOOL_DIR`, each its own `PORT`): claims are `BEGIN IMMEDIATE` transactions, every run is keyed by its owner token (in-flight map and spool file name), so a job is never run twice at once and a run that lost its lease never writes into the new run's file; start-up recovery takes only expired leases; Not supported: processes on different hosts (SQLite on a network filesystem) or separate spool directories (a resume then starts over). See [docs/READINESS.md](docs/READINESS.md).
 
 ## Observability
 

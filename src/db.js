@@ -90,5 +90,10 @@ export class Database extends CoreDatabase {
     CREATE INDEX jobs_finished ON jobs (finished_at) WHERE finished_at IS NOT NULL;
     CREATE INDEX jobs_created ON jobs (created_at DESC, id DESC);
     `,
+    `
+    -- Multi-process workers: every run spools into its own file (job id + owner token); the checkpoint
+    -- names the file it refers to, so the next run copies exactly that one.
+    ALTER TABLE jobs ADD COLUMN checkpoint_spool TEXT;
+    `,
   ];
 }

@@ -123,11 +123,14 @@ test('worker: crash recovery requeues interrupted jobs, exhausted ones fail; sta
   sys.jobs.requeue(ca.id, /** @type {string} */ (ca.owner_token), now, { code: 'X', message: 'x' }, now);
   const [ca2, cb] = sys.jobs.claim(now, 2, 5000);
   assert.deepEqual([ca2.id, ca2.attempts, cb.id], [a.id, 2, b.id]);
-  // Process "crashes" here; a new worker starts against the same database.
+  // Process "crashes" here; a new worker starts against the same database once the leases ran out.
+  assert.deepEqual(sys.worker.recover(), [], 'live leases are left alone: another process may still hold them');
+  sys.worker.now = () => now + 5_001;
   const recovered = sys.worker.recover();
+  sys.worker.now = Date.now;
   assert.deepEqual(recovered.map((x) => [x.id, x.outcome]).sort(), [[a.id, 'failed'], [b.id, 'queued']].sort());
   assert.equal(sys.jobs.succeed(cb.id, /** @type {string} */ (cb.owner_token), { rows: 1, bytes: 1, fileId: 'f', fileName: 'n' }, now), false, 'old owner can no longer write');
-  await sys.worker.tick();
+  await sys.worker.tick(now + 5_002);
   assert.equal(/** @type {any} */ (sys.jobs.get(b.id)).status, 'succeeded');
   // Expired lease while "running" (hung worker) is reclaimed in the loop.
   const c = sys.service.create({ source: 'atc-auth', format: 'csv' }, 'x');
@@ -179,7 +182,8 @@ test('worker: a transient failure mid-run resumes from the last page instead of 
   await worker.tick();
   let r = /** @type {any} */ (jobs.get(j.id));
   assert.deepEqual([r.status, r.checkpoint_rows, r.checkpoint_cursor], ['queued', 6, '6'], 'two pages of three are checkpointed');
-  const spool = join(config.worker.spoolDir, `${j.id}.csv`);
+  const spool = join(config.worker.spoolDir, String(r.checkpoint_spool));
+  assert.match(String(r.checkpoint_spool), new RegExp(`^${j.id}\\.[0-9a-f-]{36}\\.csv$`), 'the spool file carries the run\'s owner token');
   assert.equal(existsSync(spool), true);
   up.state.failCursor = '';
   up.state.seen = [];
@@ -193,7 +197,8 @@ test('worker: a transient failure mid-run resumes from the last page instead of 
   const body = /** @type {any} */ (up.state.files.get(r.file_id)).body;
   assert.equal(body.split('\r\n').length, 9, 'header + 7 rows, nothing duplicated');
   assert.deepEqual(body.split('\r\n').slice(1, 8).map((/** @type {string} */ l) => l.split(',')[0]), ['u1', 'u2', 'u3', 'u4', 'u5', 'u6', 'u7']);
-  assert.equal(existsSync(spool), false, 'spool removed after success');
+  assert.equal(existsSync(spool), false, 'the old run\'s spool was adopted and removed');
+  assert.deepEqual(readdirSync(config.worker.spoolDir), [], 'and the new run\'s spool removed after success');
   assert.equal(r.checkpoint_bytes, null);
   assert.equal(worker.counters.resumed, 1);
 });
@@ -224,13 +229,13 @@ test('worker: a job still running here is not claimed again after its lease expi
   const [claimed] = jobs.claim(now, 1, 1_000);
   assert.equal(claimed.id, j.id);
   const controller = new AbortController();
-  worker.inFlight.set(j.id, { controller, done: Promise.resolve() });
+  worker.inFlight.set(String(claimed.owner_token), { id: j.id, controller, done: Promise.resolve() });
   await worker.tick(now + 1_500); // lease expired while "running" here: reclaimed to queued, but not claimed by this process
   assert.equal(jobs.get(j.id)?.status, 'queued', 'requeued by the expiry sweep');
   assert.equal(jobs.get(j.id)?.owner_token, null, 'no second execution took it');
-  assert.equal(worker.inFlight.get(j.id)?.controller, controller, 'the in-flight entry was not overwritten');
+  assert.equal(worker.inFlight.get(String(claimed.owner_token))?.controller, controller, 'the in-flight entry was not overwritten');
   assert.equal(jobs.claim(now + 1_500, 5, 1_000, [j.id]).length, 0, 'the store honours the exclusion');
-  worker.inFlight.delete(j.id);
+  worker.inFlight.delete(String(claimed.owner_token));
   await worker.tick(now + 2_000);
   assert.equal(jobs.get(j.id)?.status, 'succeeded', 'claimed afresh once the old run is gone');
 
@@ -257,4 +262,33 @@ test('contract: a CSV export created with csv options is written with the delimi
   assert.equal(lines[0], 'id;email;name;status;emailVerified;emailVerifiedAt;lockedUntil;passwordChangedAt;createdAt;updatedAt');
   assert.match(lines[2], /^u2;user2@example.com;"User, ""2""";/, 'the quote in the value forces quoting; the comma alone would not');
   assert.match(lines[1], /^u1;user1@example.com;"'=HYPERLINK\(""x""\)";active;/, 'the formula guard does not depend on the delimiter');
+});
+
+test('multi-process: two workers on one database and spool directory run every job once; a stale run never touches the new run\'s spool', async () => {
+  const { Worker } = await import('../src/worker.js');
+  const sys = testSystem(up.url, { WORKER_CONCURRENCY: '2' });
+  const other = new Worker({ jobs: sys.jobs, sources: sys.sources, media: sys.media, notifier: sys.notifier, log: sys.worker.log, options: sys.config.worker, limits: sys.config.limits });
+  const ids = [1, 2, 3, 4].map(() => sys.service.create({ source: 'atc-auth', format: 'csv' }, 'x').id);
+  const before = up.state.files.size;
+  await Promise.all([sys.worker.tick(), other.tick()]);
+  assert.deepEqual(ids.map((id) => sys.jobs.get(id)?.status), ['succeeded', 'succeeded', 'succeeded', 'succeeded']);
+  assert.equal(up.state.files.size, before + 4, 'one file per job: no job ran twice');
+  assert.equal(sys.worker.counters.succeeded + other.counters.succeeded, 4);
+
+  up.state.slowMs = 120;
+  const j = sys.service.create({ source: 'atc-auth', format: 'csv' }, 'x');
+  const stale = sys.worker.tick();
+  await sleep(40);
+  const oldToken = sys.jobs.get(j.id)?.owner_token;
+  assert.ok(oldToken);
+  // The first run's lease is taken away (a stalled process); the second process claims the job.
+  assert.deepEqual(sys.jobs.reclaimExpired(Date.now() + 3_600_000, 'lease expired').map((r) => r.id), [j.id]);
+  await Promise.all([stale, other.tick(Date.now() + 3_600_000)]);
+  up.state.slowMs = 0;
+  const done = /** @type {any} */ (sys.jobs.get(j.id));
+  assert.equal(done.status, 'succeeded', done.error);
+  assert.notEqual(done.owner_token, oldToken);
+  const body = /** @type {any} */ (up.state.files.get(done.file_id)).body;
+  assert.equal(body.split('\r\n').length, 9, 'header + 7 rows: the stale run added nothing');
+  assert.deepEqual(readdirSync(sys.config.worker.spoolDir), [], 'no spool file is left behind');
 });

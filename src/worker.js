@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs';
-import { mkdir, open, readdir, rm, stat, truncate, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, open, readdir, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createGzip } from 'node:zlib';
@@ -21,6 +21,12 @@ import { ZlibStream } from './output/zlib-stream.js';
  *
  * Lease ownership follows atc-webhook-out: `claim()` hands out an `owner_token` + `lease_until`,
  * the heartbeat renews it, and every finishing write is fenced on that token.
+ *
+ * Several worker processes may share one SQLite file on one host (same `DB_PATH` and `SPOOL_DIR`):
+ * claims are `BEGIN IMMEDIATE` transactions, so a job goes to one claimant; every run is keyed by its
+ * owner token (`inFlight`, the spool file name), so a run that lost its lease and a new run of the
+ * same job never write the same file; recovery takes only jobs whose lease expired, never a job a
+ * live process still renews.
  */
 export class Worker {
   static MAINTENANCE_INTERVAL_MS = 3_600_000;
@@ -52,7 +58,7 @@ export class Worker {
     /** @type {Promise<void>|null} */
     this.loop = null;
     this.abort = new AbortController();
-    /** @type {Map<string, { controller: AbortController, done: Promise<void> }>} */
+    /** Runs of this process by owner token (one claim = one token = one spool file). @type {Map<string, { id: string, controller: AbortController, done: Promise<void> }>} */
     this.inFlight = new Map();
     this.lastMaintenance = 0;
     this.counters = { succeeded: 0, failed: 0, retried: 0, cancelled: 0, purged: 0, rows: 0, bytes: 0, resumed: 0 };
@@ -91,16 +97,26 @@ export class Worker {
       sleep(this.options.drainMs, undefined, { signal: drainAbort.signal }).then(() => 'timed-out').catch(() => 'timed-out'),
     ]);
     drainAbort.abort();
-    if (outcome === 'timed-out') this.log.error({ inFlight: this.inFlight.size }, 'drain timed out; their leases expire and they are recovered on next start');
+    if (outcome === 'timed-out') this.log.error({ inFlight: this.inFlight.size }, 'drain timed out; their leases expire and they are reclaimed by the next pass of any worker');
     this.loop = null;
     this.log.info('worker stopped');
   }
 
-  /** At startup every `running` job belongs to a previous life of this single-process service. */
+  /**
+   * At startup: jobs whose lease already expired (a process that crashed) are queued again or
+   * failed. A `running` job with a live lease may belong to another worker process on the same
+   * database, so it is left alone; if its process is gone, the lease runs out within `LEASE_MS` and
+   * the regular pass reclaims it.
+   */
   recover() {
-    const r = this.jobs.reclaimExpired(this.now(), 'interrupted by restart', Number.MAX_SAFE_INTEGER);
+    const r = this.jobs.reclaimExpired(this.now(), 'interrupted: the worker that ran it stopped renewing its lease');
     if (r.length) this.log.warn({ n: r.length }, 'recovered export jobs interrupted by a previous process');
     return r;
+  }
+
+  /** Ids of the jobs this process runs now. */
+  runningIds() {
+    return [...this.inFlight.values()].map((f) => f.id);
   }
 
   /** One pass, awaiting the jobs it started (tests). @param {number} [now] */
@@ -116,12 +132,14 @@ export class Worker {
     if (now - this.lastMaintenance >= Worker.MAINTENANCE_INTERVAL_MS) { this.lastMaintenance = now; void this.purge(now); }
     if (!this.claiming) return;
     // A job still running here is never claimed again by this process, even after its lease expired
-    // (an event-loop stall): two executions would share one spool file. The fenced old run ends on
-    // its next heartbeat and the job is claimed afresh on a later pass.
-    for (const job of this.jobs.claim(now, this.options.concurrency - this.inFlight.size, this.options.leaseMs, [...this.inFlight.keys()])) {
+    // (an event-loop stall): the fenced old run ends on its next heartbeat and the job is claimed
+    // afresh on a later pass. Another process may claim it meanwhile; its run has its own token and
+    // spool file, so the two never touch the same bytes.
+    for (const job of this.jobs.claim(now, this.options.concurrency - this.inFlight.size, this.options.leaseMs, this.runningIds())) {
+      const token = /** @type {string} */ (job.owner_token);
       const controller = new AbortController();
-      const done = this.#execute(job, controller).finally(() => this.inFlight.delete(job.id));
-      this.inFlight.set(job.id, { controller, done });
+      const done = this.#execute(job, controller).finally(() => this.inFlight.delete(token));
+      this.inFlight.set(token, { id: job.id, controller, done });
     }
   }
 
@@ -137,9 +155,36 @@ export class Worker {
     return Math.min(600_000, 30_000 * 2 ** Math.max(0, attempts - 1));
   }
 
-  /** Spool file of a job. @param {JobRow} job */
+  /** Spool file name of one run: job id, owner token, format. @param {JobRow} job */
+  static spoolName(job) {
+    return `${job.id}.${job.owner_token}.${job.format}`;
+  }
+
+  /** Spool file of a run. @param {JobRow} job */
   spoolPath(job) {
-    return join(this.options.spoolDir, `${job.id}.${job.format}`);
+    return join(this.options.spoolDir, Worker.spoolName(job));
+  }
+
+  /**
+   * Take over the spool file of the checkpointed run: copy it under this run's name and cut it back
+   * to the checkpoint. A copy, not a rename: the old run may still hold the file open (a lost lease
+   * it has not noticed yet) and would keep appending to a renamed file. The old file is removed
+   * afterwards (an open handle keeps its bytes until it closes). False when the old file is gone or
+   * shorter than the checkpoint: the export then starts over.
+   * @param {JobRow} job @param {string} path
+   */
+  async #adopt(job, path) {
+    const previous = job.checkpoint_spool ? join(this.options.spoolDir, job.checkpoint_spool) : null;
+    if (!previous || job.checkpoint_bytes === null) return false;
+    try {
+      if ((await stat(previous)).size < Number(job.checkpoint_bytes)) return false;
+      if (previous !== path) await copyFile(previous, path);
+    } catch {
+      return false;
+    }
+    const ok = await Worker.#truncate(path, Number(job.checkpoint_bytes));
+    if (ok && previous !== path) await rm(previous, { force: true }).catch(() => {});
+    return ok;
   }
 
   /**
@@ -186,6 +231,7 @@ export class Worker {
     const timer = setInterval(beat, this.options.heartbeatMs);
     timer.unref();
     const cleanup = async () => { this.jobs.clearCheckpoint(job.id); await rm(path, { force: true }).catch(() => {}); };
+    const spool = Worker.spoolName(job);
     try {
       const source = this.sources.get(job.source);
       const filters = /** @type {Record<string, string>} */ (JSON.parse(job.filters));
@@ -195,7 +241,7 @@ export class Worker {
       const maxRows = job.format === 'xlsx' ? Math.min(this.limits.maxRows, Encoder.XLSX_MAX_ROWS - 1) : this.limits.maxRows;
       /** @type {string|null} */ let cursor = null;
       let spooled = false;
-      if (job.checkpoint_bytes !== null && source.resumable && await Worker.#truncate(path, Number(job.checkpoint_bytes))) {
+      if (job.checkpoint_bytes !== null && source.resumable && await this.#adopt(job, path)) {
         progress.rows = Number(job.checkpoint_rows);
         progress.bytes = Number(job.checkpoint_bytes);
         cursor = job.checkpoint_cursor;
@@ -225,7 +271,7 @@ export class Worker {
           for await (const page of source.pages(filters, signal, cursor)) {
             await append(page.items);
             await fh.datasync();
-            if (!this.jobs.checkpoint(job.id, token, { cursor: page.next, rows: progress.rows, bytes: progress.bytes }, this.now())) controller.abort('lease');
+            if (!this.jobs.checkpoint(job.id, token, { cursor: page.next, rows: progress.rows, bytes: progress.bytes, spool }, this.now())) controller.abort('lease');
             beat();
             signal.throwIfAborted();
           }
@@ -265,7 +311,12 @@ export class Worker {
       const now = this.now();
       // Shutdown, a lost lease and a transient failure keep the spool and checkpoint: the next run resumes.
       if (reason === 'shutdown') { this.jobs.release(job.id, token, now); return; }
-      if (reason === 'lease') { this.log.warn({ job: job.id }, 'lease lost; another worker owns this export now'); return; }
+      if (reason === 'lease') {
+        this.log.warn({ job: job.id }, 'lease lost; another worker owns this export now');
+        // Keep this run's spool only while the job's checkpoint still points at it (the next run adopts it).
+        if (this.jobs.get(job.id)?.checkpoint_spool !== spool) await rm(path, { force: true }).catch(() => {});
+        return;
+      }
       if (reason === 'cancel') { if (this.#finish(job, token, () => this.jobs.cancelled(job.id, token, progress, now), 'cancelled', progress)) await cleanup(); return; }
       // A programming error (TypeError, SyntaxError, …) will not heal by itself: retrying it would only
       // burn every attempt. Anything else unknown is treated as a transient upstream problem.
@@ -329,6 +380,8 @@ export class Worker {
       }
       if (purged) this.log.info({ purged }, 'retention removed export jobs');
       // Spool files of jobs that are no longer queued or running (deleted rows, crashes between steps).
+      // Files of active jobs stay, whichever process runs them; a superseded run's file is removed by
+      // the run that adopted it.
       const active = this.jobs.activeIds();
       for (const name of await readdir(this.options.spoolDir).catch(() => /** @type {string[]} */ ([]))) {
         if (!active.has(name.split('.')[0])) await rm(join(this.options.spoolDir, name), { force: true }).catch(() => {});
