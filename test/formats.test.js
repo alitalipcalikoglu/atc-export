@@ -54,6 +54,13 @@ test('Encoder: XLSX cells are typed (numbers, booleans, ISO dates) and text is e
   assert.equal(/<t xml:space="preserve">(.*)<\/t>/.exec(Encoder.xlsxCell('x'.repeat(40_000)))?.[1].length, Encoder.XLSX_MAX_CELL_CHARS);
 });
 
+test('Encoder: a carriage return in XLSX text survives XML line-end normalisation as &#13;', () => {
+  const cell = Encoder.xlsxText('a\r\nb\rc\td');
+  assert.equal(cell, '<c t="inlineStr"><is><t xml:space="preserve">a&#13;\nb&#13;c\td</t></is></c>');
+  assert.ok(!Buffer.from(cell, 'utf8').includes(0x0d), 'no raw CR byte reaches the sheet');
+  assert.ok(new Encoder('xlsx', [{ key: 'h', header: 'x\ry' }]).header().includes('x&#13;y'), 'headers are escaped the same way');
+});
+
 test('XlsxPackage: a workbook with one sheet, styles and the spooled rows', async () => {
   const enc = new Encoder('xlsx', Encoder.allColumns(['id', 'at']));
   const rows = Buffer.from(enc.header() + enc.line({ id: 'u1', at: '2026-01-01T00:00:00.000Z' }));

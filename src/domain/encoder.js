@@ -109,7 +109,8 @@ export class Encoder {
   static xlsxText(text, style) {
     let s = text.replace(Encoder.XML_INVALID, '');
     if (s.length > Encoder.XLSX_MAX_CELL_CHARS) s = s.slice(0, Encoder.XLSX_MAX_CELL_CHARS).replace(/[\ud800-\udbff]$/, '');
-    const escaped = s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    // A raw CR would be normalised to LF by every XML reader, so it is written as a character reference.
+    const escaped = s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('\r', '&#13;');
     return `<c t="inlineStr"${style === undefined ? '' : ` s="${style}"`}><is><t xml:space="preserve">${escaped}</t></is></c>`;
   }
 

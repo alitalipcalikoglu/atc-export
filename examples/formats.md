@@ -55,7 +55,7 @@ The file is `auth-export-2026-12-13-exp_….xlsx`: a workbook with one sheet nam
 | any other string, arrays and objects (as JSON) | inline text |
 | `null` / missing | empty cell |
 
-Text is never a formula in XLSX (inline strings are not evaluated), so the CSV `'` guard is not applied. Characters XML cannot carry (control characters, lone surrogates) are dropped, and text longer than 32 767 characters (Excel's cell limit) is cut. Date-times are shown in UTC.
+Text is never a formula in XLSX (inline strings are not evaluated), so the CSV `'` guard is not applied. Line breaks are kept exactly (a carriage return is written as `&#13;`, so `\r\n` in a value is still `\r\n` when the file is read back); characters XML cannot carry (other control characters, lone surrogates) are dropped, and text longer than 32 767 characters (Excel's cell limit) is cut. Date-times are shown in UTC.
 
 Limits: one sheet holds 1 048 576 rows, so an XLSX export stops at 1 048 575 data rows with `TOO_MANY_ROWS` even when `EXPORT_MAX_ROWS` is higher; the archive is plain ZIP, so it must stay under 4 GiB (`TOO_LARGE`). `csv` options and `compress` are refused with XLSX (`400 INVALID_OPTIONS`).
 
