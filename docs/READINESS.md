@@ -68,8 +68,8 @@ chunk); `BODY_LIMIT` 64 KiB; `RATE_LIMIT_MAX` 600 requests per key per minute; P
 
 ## Timeouts
 Source request `UPSTREAM_TIMEOUT_MS` (15 s) per attempt (completion events too); whole upload `UPLOAD_TIMEOUT_MS` (10 min);
-media sign/delete and notify use the upstream timeout. Lease `LEASE_MS` (60 s), heartbeat
-`HEARTBEAT_MS` (15 s, at most half the lease).
+media sign/delete and notify use the upstream timeout. Lease `LEASE_MS` (15 s), heartbeat
+`HEARTBEAT_MS` (5 s, at most half the lease): a crashed worker's jobs are taken over within 15 s.
 
 ## Retry policy
 Per request: `REQUEST_RETRIES` (3) on network errors, timeouts, 408, 429, 5xx, backoff 250 ms
@@ -82,9 +82,11 @@ its own timer.
 `SCHEDULES_ENABLED` (true) runs the tick inside the worker loop every 5 s: the process holding the
 `schedules` lease (renewed every tick, `LEASE_MS` long, at least 15 s; handed back at shutdown) turns due
 schedules into ordinary jobs, creating the job and moving the schedule to its next run in one
-transaction fenced on the run time it read (no lost or doubled firing, also across processes). Missed
-runs fire once; a firing whose previous job is still queued or running is skipped; a firing that
-cannot create its job records `lastError`. Cron is 5 fields in UTC. `SCHEDULES_MAX` (100) caps the
+transaction fenced on the run time it read (no lost or doubled firing, also across processes). Runs
+missed while no process held the lease follow the schedule's `catchUp` (`none` skipped, `one` run
+once, `all` queued each, at most 100), decided when a process takes the lease; a run less than 10 s
+late counts as on time. A firing whose previous job is still queued or running is skipped; a firing
+that cannot create its job records `lastError`. Cron is 5 fields in the schedule's IANA `timezone`. `SCHEDULES_MAX` (100) caps the
 schedules kept (`429 QUOTA_EXCEEDED`).
 
 ## Idempotency
@@ -107,7 +109,7 @@ recovered as interrupted.
 ## Metrics
 `export_jobs{status}`, `export_jobs_finished_24h{outcome}`, `export_bytes_24h`,
 `export_stored_bytes`, `export_jobs_by_source{source}`, `export_schedules` (database);
-`export_schedule_runs_total{result="fired|skipped|failed"}`, `export_worker_events_total{event}`,
+`export_schedule_runs_total{result="fired|skipped|failed|missed"}` (`missed`: schedules whose missed runs `catchUp: none` skipped), `export_worker_events_total{event}`,
 `export_worker_in_flight`, `export_process_uptime_seconds` (process-local).
 
 ## Logging

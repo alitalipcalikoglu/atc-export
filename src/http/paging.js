@@ -1,9 +1,9 @@
-import { Cursor, CursorError, Page } from '@atc-web/atc-service-core/pagination';
-import { ExportError } from '../domain/errors.js';
+import { Cursor, Page } from '@atc-web/atc-service-core/pagination';
 
 /**
  * Keyset paging of the lists: newest first by `(created_at, id)`, the cursor an opaque base64url
- * `{ at, id }` (core `Cursor`). A cursor that does not decode is `400 INVALID_CURSOR`.
+ * `{ at, id }` (core `Cursor`). A cursor that does not decode throws the core `CursorError`, which
+ * the error handler answers as `400 INVALID_CURSOR`.
  */
 export class Paging {
   static LIMIT = /** @type {const} */ ({ fallback: 50, max: 100 });
@@ -13,13 +13,7 @@ export class Paging {
    * @returns {{ at: number, id: string }|undefined}
    */
   static after(raw) {
-    if (raw === undefined) return undefined;
-    try {
-      return Cursor.decode(raw, Paging.#isPosition);
-    } catch (err) {
-      if (err instanceof CursorError) throw new ExportError('INVALID_CURSOR', 'cursor is not valid; pass nextCursor from the previous page');
-      throw err;
-    }
+    return raw === undefined ? undefined : Cursor.decode(raw, Paging.#isPosition);
   }
 
   /**

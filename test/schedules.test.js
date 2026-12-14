@@ -4,6 +4,7 @@ import { AuditClient } from '@atc-web/atc-service-core/audit';
 import { Cron } from '../src/domain/cron.js';
 import { ExportError } from '../src/domain/errors.js';
 import { ScheduleRunner } from '../src/schedule-runner.js';
+import { TimeZone } from '../src/domain/time-zone.js';
 import { READ_KEY, RW_KEY, UP_KEY, WRITE_KEY, bearer, buildApp, fakeUpstream, silent, testSystem } from './helpers.js';
 
 const json = (/** @type {import('light-my-request').Response} */ r) => JSON.parse(r.body);
@@ -33,14 +34,14 @@ test('Cron: fields, ranges, steps, names, macros and the day-of-month / weekday 
 test('ScheduleService: checked like an export, quota, patch semantics, delete', () => {
   let now = at('2026-12-13T10:00:00.000Z');
   const { schedules } = testSystem(up.url, { SCHEDULES_MAX: '2' }, { now: () => now });
-  const s = schedules.create({ cron: '0 2 * * *', source: 'atc-auth', format: 'csv', csv: { delimiter: ';' }, filters: { email: 'a@b.co' } }, 'console', 'readwrite');
+  const s = schedules.create({ timezone: 'UTC', catchUp: 'one', cron: '0 2 * * *', source: 'atc-auth', format: 'csv', csv: { delimiter: ';' }, filters: { email: 'a@b.co' } }, 'console', 'readwrite');
   assert.deepEqual([s.id.startsWith('sch_'), s.enabled, s.next_run_at, s.created_by, JSON.parse(s.options)], [true, 1, at('2026-12-14T02:00:00.000Z'), 'console', { csv: { delimiter: ';', bom: false } }]);
-  assert.throws(() => schedules.create({ cron: 'nope', source: 'atc-auth', format: 'csv' }, 'x', 'readwrite'), fails('INVALID_CRON'));
-  assert.throws(() => schedules.create({ cron: '@daily', source: 'atc-flags', format: 'csv' }, 'x', 'readwrite'), fails('UNKNOWN_SOURCE'));
-  assert.throws(() => schedules.create({ cron: '@daily', source: 'atc-auth', format: 'csv', columns: [{ key: 'nope' }] }, 'x', 'readwrite'), fails('INVALID_COLUMNS'));
-  const off = schedules.create({ cron: '@daily', source: 'atc-auth', format: 'ndjson', enabled: false }, 'x', 'readwrite');
+  assert.throws(() => schedules.create({ timezone: 'UTC', catchUp: 'one', cron: 'nope', source: 'atc-auth', format: 'csv' }, 'x', 'readwrite'), fails('INVALID_CRON'));
+  assert.throws(() => schedules.create({ timezone: 'UTC', catchUp: 'one', cron: '@daily', source: 'atc-flags', format: 'csv' }, 'x', 'readwrite'), fails('UNKNOWN_SOURCE'));
+  assert.throws(() => schedules.create({ timezone: 'UTC', catchUp: 'one', cron: '@daily', source: 'atc-auth', format: 'csv', columns: [{ key: 'nope' }] }, 'x', 'readwrite'), fails('INVALID_COLUMNS'));
+  const off = schedules.create({ timezone: 'UTC', catchUp: 'one', cron: '@daily', source: 'atc-auth', format: 'ndjson', enabled: false }, 'x', 'readwrite');
   assert.equal(off.next_run_at, null);
-  assert.throws(() => schedules.create({ cron: '@daily', source: 'atc-auth', format: 'csv' }, 'x', 'readwrite'), fails('QUOTA_EXCEEDED'));
+  assert.throws(() => schedules.create({ timezone: 'UTC', catchUp: 'one', cron: '@daily', source: 'atc-auth', format: 'csv' }, 'x', 'readwrite'), fails('QUOTA_EXCEEDED'));
 
   now = at('2026-12-13T12:00:00.000Z');
   let u = schedules.update(s.id, { format: 'xlsx' }, 'readwrite');
@@ -62,7 +63,7 @@ test('ScheduleRunner: a due schedule becomes an ordinary job, moves to its next 
   const audit = new AuditClient({ target: { url: 'http://audit.test', apiKey: 'a'.repeat(40) }, logger: { warn() {}, error() {} }, fetch: async () => new Response('{}', { status: 200 }) });
   const sys = testSystem(up.url, {}, { now: () => now });
   const runner = new ScheduleRunner({ schedules: sys.scheduleStore, exports: sys.service, audit, log: silent, enabled: true, leaseMs: 60_000, now: () => now });
-  const s = sys.schedules.create({ cron: '0 2 * * *', source: 'atc-auth', format: 'csv', columns: [{ key: 'id' }] }, 'console', 'readwrite');
+  const s = sys.schedules.create({ timezone: 'UTC', catchUp: 'one', cron: '0 2 * * *', source: 'atc-auth', format: 'csv', columns: [{ key: 'id' }] }, 'console', 'readwrite');
   assert.equal(runner.tick(now), 0, 'not due yet');
   now = at('2026-12-13T02:00:10.000Z');
   assert.equal(runner.tick(now), 1);
@@ -95,7 +96,7 @@ test('ScheduleRunner: a due schedule becomes an ordinary job, moves to its next 
     ['atc-export.schedule.run', 'success', s.id], ['atc-export.schedule.run', 'failure', s.id], ['atc-export.schedule.run', 'success', s.id], ['atc-export.schedule.run', 'failure', s.id],
   ]);
   assert.deepEqual([audit.buffer[0].actor, audit.buffer[1].meta], [{ type: 'service', id: 'atc-export' }, { skipped: true, previous: job.id }]);
-  assert.deepEqual(runner.counters, { fired: 2, skipped: 1, failed: 1 });
+  assert.deepEqual(runner.counters, { fired: 2, skipped: 1, failed: 1, missed: 0 });
 });
 
 test('ScheduleRunner: one process holds the lease; another takes over once it lapses or is handed back; SCHEDULES_ENABLED=false never ticks', () => {
@@ -103,7 +104,7 @@ test('ScheduleRunner: one process holds the lease; another takes over once it la
   const sys = testSystem(up.url, {}, { now: () => now });
   const a = new ScheduleRunner({ schedules: sys.scheduleStore, exports: sys.service, log: silent, enabled: true, leaseMs: 60_000, owner: 'a', now: () => now });
   const b = new ScheduleRunner({ schedules: sys.scheduleStore, exports: sys.service, log: silent, enabled: true, leaseMs: 60_000, owner: 'b', now: () => now });
-  const s = sys.schedules.create({ cron: '* * * * *', source: 'atc-auth', format: 'ndjson' }, 'x', 'readwrite');
+  const s = sys.schedules.create({ timezone: 'UTC', catchUp: 'one', cron: '* * * * *', source: 'atc-auth', format: 'ndjson' }, 'x', 'readwrite');
   sys.scheduleStore.update(s.id, { next_run_at: now }, now);
   assert.equal(b.tick(now) + a.tick(now), 1, 'the first to tick holds the lease, the other does nothing');
   sys.jobs.cancelQueued(String(sys.scheduleStore.get(s.id)?.last_job_id), now);
@@ -125,26 +126,31 @@ test('API: schedules CRUD with roles, errors, paging, audit, and the jobs they c
   const { app, runner, worker } = await buildApp(up.url, { SCHEDULES_MAX: '3', EXPORT_API_KEYS: `console:${RW_KEY},dashboard:${READ_KEY}:read,ops:${WRITE_KEY}:write,root:${ADMIN_KEY}:admin`, SOURCE_NOTIFY_URL: up.url, SOURCE_NOTIFY_API_KEY: UP_KEY }, { audit });
   t.after(() => app.close());
   const h = bearer(RW_KEY);
-  let res = await app.inject({ method: 'POST', url: '/v1/schedules', headers: h, payload: { name: 'nightly users', cron: '0 2 * * *', source: 'atc-auth', format: 'xlsx', columns: [{ key: 'id', header: 'User' }] } });
+  let res = await app.inject({ method: 'POST', url: '/v1/schedules', headers: h, payload: { timezone: 'UTC', catchUp: 'one', name: 'nightly users', cron: '0 2 * * *', source: 'atc-auth', format: 'xlsx', columns: [{ key: 'id', header: 'User' }] } });
   assert.equal(res.statusCode, 201, res.body);
   const s = json(res).schedule;
   assert.equal(res.headers.location, `/v1/schedules/${s.id}`);
   assert.deepEqual([s.name, s.cron, s.timezone, s.enabled, s.format, s.columns, s.compress, s.runs, s.lastJobId], ['nightly users', '0 2 * * *', 'UTC', true, 'xlsx', [{ key: 'id', header: 'User' }], null, 0, null]);
   assert.match(s.nextRunAt, /T02:00:00\.000Z$/);
-  assert.equal((await app.inject({ method: 'POST', url: '/v1/schedules', headers: bearer(READ_KEY), payload: { cron: 'bad', source: 'x', format: 'x' } })).statusCode, 403, 'role before body');
+  assert.equal((await app.inject({ method: 'POST', url: '/v1/schedules', headers: bearer(READ_KEY), payload: { timezone: 'UTC', catchUp: 'one', cron: 'bad', source: 'x', format: 'x' } })).statusCode, 403, 'role before body');
   for (const [payload, code] of /** @type {[any, string][]} */ ([
-    [{ cron: '61 * * * *', source: 'atc-auth', format: 'csv' }, 'INVALID_CRON'],
-    [{ cron: '@daily', source: 'atc-auth', format: 'csv', columns: [{ key: 'x' }] }, 'INVALID_COLUMNS'],
-    [{ cron: '@daily', source: 'atc-auth', format: 'csv', extra: 1 }, 'VALIDATION_FAILED'],
+    [{ timezone: 'UTC', catchUp: 'one', cron: '61 * * * *', source: 'atc-auth', format: 'csv' }, 'INVALID_CRON'],
+    [{ timezone: 'UTC', catchUp: 'one', cron: '@daily', source: 'atc-auth', format: 'csv', columns: [{ key: 'x' }] }, 'INVALID_COLUMNS'],
+    [{ timezone: 'UTC', catchUp: 'one', cron: '@daily', source: 'atc-auth', format: 'csv', extra: 1 }, 'VALIDATION_FAILED'],
+    [{ timezone: 'Mars/Olympus', catchUp: 'one', cron: '@daily', source: 'atc-auth', format: 'csv' }, 'INVALID_TIMEZONE'],
+    [{ timezone: '../etc', catchUp: 'one', cron: '@daily', source: 'atc-auth', format: 'csv' }, 'VALIDATION_FAILED'],
+    [{ catchUp: 'one', cron: '@daily', source: 'atc-auth', format: 'csv' }, 'VALIDATION_FAILED'],
+    [{ timezone: 'UTC', cron: '@daily', source: 'atc-auth', format: 'csv' }, 'VALIDATION_FAILED'],
+    [{ timezone: 'UTC', catchUp: 'some', cron: '@daily', source: 'atc-auth', format: 'csv' }, 'VALIDATION_FAILED'],
   ])) {
     res = await app.inject({ method: 'POST', url: '/v1/schedules', headers: h, payload });
     assert.deepEqual([res.statusCode, json(res).error.code], [400, code], code);
   }
-  res = await app.inject({ method: 'POST', url: '/v1/schedules', headers: bearer(WRITE_KEY), payload: { cron: '@daily', source: 'atc-notify-suppressions', format: 'csv' } });
+  res = await app.inject({ method: 'POST', url: '/v1/schedules', headers: bearer(WRITE_KEY), payload: { timezone: 'UTC', catchUp: 'one', cron: '@daily', source: 'atc-notify-suppressions', format: 'csv' } });
   assert.deepEqual([res.statusCode, json(res).error.code], [403, 'FORBIDDEN'], 'personal-data sources need admin here too');
-  const s2 = json(await app.inject({ method: 'POST', url: '/v1/schedules', headers: bearer(ADMIN_KEY), payload: { cron: '@daily', source: 'atc-notify-suppressions', format: 'csv', enabled: false } })).schedule;
-  const s3 = json(await app.inject({ method: 'POST', url: '/v1/schedules', headers: h, payload: { cron: '0 0 1 1 *', source: 'atc-auth', format: 'csv' } })).schedule;
-  res = await app.inject({ method: 'POST', url: '/v1/schedules', headers: h, payload: { cron: '@hourly', source: 'atc-auth', format: 'csv' } });
+  const s2 = json(await app.inject({ method: 'POST', url: '/v1/schedules', headers: bearer(ADMIN_KEY), payload: { timezone: 'UTC', catchUp: 'one', cron: '@daily', source: 'atc-notify-suppressions', format: 'csv', enabled: false } })).schedule;
+  const s3 = json(await app.inject({ method: 'POST', url: '/v1/schedules', headers: h, payload: { timezone: 'UTC', catchUp: 'one', cron: '0 0 1 1 *', source: 'atc-auth', format: 'csv' } })).schedule;
+  res = await app.inject({ method: 'POST', url: '/v1/schedules', headers: h, payload: { timezone: 'UTC', catchUp: 'one', cron: '@hourly', source: 'atc-auth', format: 'csv' } });
   assert.deepEqual([res.statusCode, json(res).error.code], [429, 'QUOTA_EXCEEDED']);
 
   let page = json(await app.inject({ url: '/v1/schedules?limit=2', headers: bearer(READ_KEY) }));
@@ -176,11 +182,107 @@ test('API: schedules CRUD with roles, errors, paging, audit, and the jobs they c
   const m = (await app.inject({ url: '/metrics', headers: h })).body;
   assert.match(m, /^export_schedules 2$/m);
   assert.match(m, /^export_schedule_runs_total\{result="fired"\} 1$/m);
+  assert.match(m, /^export_schedule_runs_total\{result="missed"\} 0$/m);
   const actions = audit.buffer.filter((e) => e.action.startsWith('atc-export.schedule.')).map((e) => [e.action, e.outcome]);
   assert.deepEqual(actions, [
     ['atc-export.schedule.create', 'success'], ['atc-export.schedule.create', 'denied'], ['atc-export.schedule.create', 'denied'], ['atc-export.schedule.create', 'success'], ['atc-export.schedule.create', 'success'],
     ['atc-export.schedule.update', 'denied'], ['atc-export.schedule.update', 'success'], ['atc-export.schedule.delete', 'success'],
   ]);
   const created = audit.buffer.find((e) => e.action === 'atc-export.schedule.create');
-  assert.deepEqual(created?.meta, { source: 'atc-auth', format: 'xlsx', cron: '0 2 * * *', enabled: true, filters: {}, notify: false });
+  assert.deepEqual(created?.meta, { source: 'atc-auth', format: 'xlsx', cron: '0 2 * * *', timezone: 'UTC', catchUp: 'one', enabled: true, filters: {}, notify: false });
+});
+
+test('TimeZone: canonical names, offsets, and wall times that repeat or do not exist', () => {
+  assert.equal(TimeZone.canonical('utc'), 'UTC');
+  assert.equal(TimeZone.canonical('Europe/Istanbul'), 'Europe/Istanbul');
+  for (const bad of ['Mars/Olympus', '', 'x'.repeat(65), 42]) assert.throws(() => TimeZone.canonical(bad), fails('INVALID_TIMEZONE'), String(bad));
+  assert.equal(TimeZone.offset(at('2026-07-01T00:00:00Z'), 'Europe/Berlin'), 2 * 3_600_000);
+  assert.equal(TimeZone.offset(at('2026-01-01T00:00:00Z'), 'Europe/Berlin'), 3_600_000);
+  assert.equal(TimeZone.offset(at('2026-01-01T00:00:00Z'), 'America/New_York'), -5 * 3_600_000);
+  // Berlin, 2026-03-29: 02:00 → 03:00. 02:30 does not exist and moves on by the gap (03:30 CEST).
+  assert.equal(new Date(TimeZone.instant(at('2026-03-29T02:30:00Z'), 'Europe/Berlin')).toISOString(), '2026-03-29T01:30:00.000Z');
+  // Berlin, 2026-10-25: 03:00 → 02:00. 02:30 happens twice: the earlier one (CEST) is taken.
+  assert.equal(new Date(TimeZone.instant(at('2026-10-25T02:30:00Z'), 'Europe/Berlin')).toISOString(), '2026-10-25T00:30:00.000Z');
+  assert.equal(TimeZone.instant(TimeZone.wall(at('2026-05-05T12:34:00Z'), 'Asia/Tokyo'), 'Asia/Tokyo'), at('2026-05-05T12:34:00Z'), 'round trip');
+});
+
+test('Cron in a time zone: local wall time, DST gap fires after the jump, repeated hour fires once', () => {
+  const next = (/** @type {string} */ e, /** @type {string} */ from, /** @type {string} */ zone) => new Date(/** @type {number} */ (Cron.parse(e).next(at(from), zone))).toISOString();
+  assert.equal(next('0 9 * * *', '2026-12-13T10:00:00Z', 'Europe/Istanbul'), '2026-12-14T06:00:00.000Z', '09:00 at UTC+3');
+  assert.equal(next('0 9 * * mon', '2026-12-13T10:00:00Z', 'America/New_York'), '2026-12-14T14:00:00.000Z', 'Monday 09:00 EST');
+  assert.equal(next('0 0 1 * *', '2026-12-13T10:00:00Z', 'Asia/Tokyo'), '2026-12-31T15:00:00.000Z', 'local midnight of the 1st');
+  assert.equal(next('30 2 * * *', '2026-03-28T12:00:00Z', 'Europe/Berlin'), '2026-03-29T01:30:00.000Z', '02:30 does not exist: 03:30 CEST');
+  assert.equal(next('30 2 * * *', '2026-03-29T01:30:00Z', 'Europe/Berlin'), '2026-03-30T00:30:00.000Z');
+  assert.equal(next('30 2 * * *', '2026-10-24T12:00:00Z', 'Europe/Berlin'), '2026-10-25T00:30:00.000Z', 'first 02:30 (CEST)');
+  assert.equal(next('30 2 * * *', '2026-10-25T00:30:00Z', 'Europe/Berlin'), '2026-10-26T01:30:00.000Z', 'the second 02:30 does not fire again');
+  assert.equal(next('0 * * * *', '2026-10-25T00:00:00Z', 'Europe/Berlin'), '2026-10-25T02:00:00.000Z', 'hourly: the repeated 02:00 is skipped');
+  assert.equal(next('0 * * * *', '2026-03-29T00:00:00Z', 'Europe/Berlin'), '2026-03-29T01:00:00.000Z', 'hourly across the gap: 01:00 CET then 03:00 CEST');
+  assert.equal(next('*/15 * * * *', '2026-12-13T10:07:30Z', 'UTC'), next('*/15 * * * *', '2026-12-13T10:07:30Z', 'Asia/Kolkata'), 'whole quarter hours line up in a +05:30 zone');
+});
+
+test('ScheduleService: timezone is required, canonical, used for nextRunAt; a new zone restarts the count; catchUp kept and patched', () => {
+  const now = at('2026-12-13T10:00:00.000Z');
+  const { schedules } = testSystem(up.url, {}, { now: () => now });
+  const s = schedules.create({ timezone: 'europe/istanbul', catchUp: 'all', cron: '0 9 * * *', source: 'atc-auth', format: 'csv' }, 'x', 'readwrite');
+  assert.deepEqual([s.timezone, s.catch_up, s.next_run_at], ['Europe/Istanbul', 'all', at('2026-12-14T06:00:00.000Z')]);
+  assert.throws(() => schedules.create({ timezone: 'Nowhere/Land', catchUp: 'one', cron: '@daily', source: 'atc-auth', format: 'csv' }, 'x', 'readwrite'), fails('INVALID_TIMEZONE'));
+  const u = schedules.update(s.id, { timezone: 'America/New_York', catchUp: 'none' }, 'readwrite');
+  assert.deepEqual([u.timezone, u.catch_up, u.next_run_at], ['America/New_York', 'none', at('2026-12-13T14:00:00.000Z')]);
+  assert.equal(schedules.update(s.id, { name: 'x' }, 'readwrite').next_run_at, u.next_run_at, 'other changes keep the next run');
+  assert.throws(() => schedules.update(s.id, { timezone: 'Nope/Nope' }, 'readwrite'), fails('INVALID_TIMEZONE'));
+});
+
+test('ScheduleRunner catchUp at takeover: none skips, one runs once, all queues each missed run; late by under GRACE_MS is on time', () => {
+  let now = at('2026-12-13T00:00:00.000Z');
+  const sys = testSystem(up.url, { SCHEDULES_MAX: '10' }, { now: () => now });
+  const mk = (/** @type {'none'|'one'|'all'} */ catchUp) => sys.schedules.create({ timezone: 'UTC', catchUp, cron: '0 * * * *', source: 'atc-auth', format: 'ndjson' }, 'x', 'readwrite');
+  const none = mk('none'); const one = mk('one'); const all = mk('all');
+  // The service was down from 00:00 to 05:30: runs at 01..05 (5 each) were missed.
+  now = at('2026-12-13T05:30:00.000Z');
+  const runner = new ScheduleRunner({ schedules: sys.scheduleStore, exports: sys.service, log: silent, enabled: true, leaseMs: 60_000, owner: 'fresh', now: () => now });
+  assert.equal(runner.tick(now), 1 + 5, 'one job for "one", five for "all", none for "none"');
+  const row = (/** @type {{ id: string }} */ s) => /** @type {any} */ (sys.scheduleStore.get(s.id));
+  const jobsOf = (/** @type {{ id: string }} */ s) => sys.jobs.list({ scheduleId: s.id, limit: 100 }).length;
+  assert.deepEqual([jobsOf(none), row(none).runs, row(none).next_run_at, row(none).last_run_at], [0, 0, at('2026-12-13T06:00:00.000Z'), null]);
+  assert.match(row(none).last_error, /missed runs since 2026-12-13T01:00:00.000Z skipped \(catchUp none\)/);
+  assert.deepEqual([jobsOf(one), row(one).runs, row(one).next_run_at], [1, 1, at('2026-12-13T06:00:00.000Z')]);
+  assert.deepEqual([jobsOf(all), row(all).runs, row(all).next_run_at, row(all).last_error], [5, 5, at('2026-12-13T06:00:00.000Z'), null]);
+  assert.deepEqual(runner.counters, { fired: 6, skipped: 0, failed: 0, missed: 1 });
+
+  // While holding the lease there is no catch-up pass: a due run fires through the normal tick.
+  now = at('2026-12-13T06:00:05.000Z');
+  for (const j of sys.jobs.list({ limit: 100 })) sys.jobs.cancelQueued(j.id, now);
+  assert.equal(runner.tick(now), 3, 'every policy fires its on-time run');
+
+  // A new holder taking over 8 s after a due time treats it as on time (under GRACE_MS), whatever the policy.
+  runner.stop();
+  for (const j of sys.jobs.list({ limit: 100 })) sys.jobs.cancelQueued(j.id, now);
+  now = at('2026-12-13T07:00:08.000Z');
+  const next = new ScheduleRunner({ schedules: sys.scheduleStore, exports: sys.service, log: silent, enabled: true, leaseMs: 60_000, owner: 'next', now: () => now });
+  assert.equal(next.tick(now), 3);
+  assert.equal(row(none).runs, 2, '"none" fired: the run was not missed');
+});
+
+test('ScheduleRunner catchUp all: at most CATCH_UP_MAX jobs, the newest; the rest is noted in lastError', () => {
+  let now = at('2026-12-13T00:00:00.000Z');
+  const sys = testSystem(up.url, {}, { now: () => now });
+  const s = sys.schedules.create({ timezone: 'UTC', catchUp: 'all', cron: '* * * * *', source: 'atc-auth', format: 'ndjson' }, 'x', 'readwrite');
+  now = at('2026-12-13T03:00:30.000Z'); // 180 missed minutes
+  const runner = new ScheduleRunner({ schedules: sys.scheduleStore, exports: sys.service, log: silent, enabled: true, leaseMs: 60_000, now: () => now });
+  const created = runner.tick(now);
+  const row = /** @type {any} */ (sys.scheduleStore.get(s.id));
+  assert.equal(created, ScheduleRunner.CATCH_UP_MAX);
+  assert.match(row.last_error, /80 older missed runs dropped/);
+  assert.equal(row.runs, ScheduleRunner.CATCH_UP_MAX);
+  const jobs = sys.jobs.list({ scheduleId: s.id, limit: 100 });
+  assert.equal(jobs.length, ScheduleRunner.CATCH_UP_MAX);
+  assert.equal(row.next_run_at, at('2026-12-13T03:01:00.000Z'));
+});
+
+test('migration: schedules from before keep UTC and catchUp none', () => {
+  const { db, scheduleStore } = testSystem(up.url, {});
+  db.raw.prepare("INSERT INTO schedules (id, cron, source, format, created_by, created_at, updated_at) VALUES ('sch_old', '@daily', 'atc-auth', 'csv', 'x', 0, 0)").run();
+  const row = /** @type {any} */ (scheduleStore.get('sch_old'));
+  assert.deepEqual([row.timezone, row.catch_up], ['UTC', 'none']);
+  assert.throws(() => db.raw.prepare("UPDATE schedules SET catch_up = 'some' WHERE id = 'sch_old'").run(), /CHECK constraint/);
 });

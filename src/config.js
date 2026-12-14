@@ -70,8 +70,8 @@ export class Config {
       const u = Config.#upstream(r, prefix, false);
       if (u) sources[id] = u;
     }
-    const leaseMs = r.integer('LEASE_MS', 60_000, { min: 5_000 });
-    const heartbeatMs = r.integer('HEARTBEAT_MS', 15_000, { min: 1_000 });
+    const leaseMs = r.integer('LEASE_MS', 15_000, { min: 5_000 });
+    const heartbeatMs = r.integer('HEARTBEAT_MS', 5_000, { min: 1_000 });
     if (heartbeatMs * 2 > leaseMs) throw new ConfigError('HEARTBEAT_MS must be at most half of LEASE_MS');
 
     const apiKeys = Config.#parseApiKeys(r.required('EXPORT_API_KEYS'));

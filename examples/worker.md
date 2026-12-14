@@ -1,6 +1,6 @@
 # Worker, failures and recovery
 
-The worker runs in the service process. Every `POLL_MS` it claims due jobs up to `WORKER_CONCURRENCY` (2). A claim gives the job a random owner token and a lease (`LEASE_MS`, 60 s); a heartbeat every `HEARTBEAT_MS` renews it, saves progress and checks for a cancel request. Every write that finishes a job is fenced on that token, so a worker that lost its lease can no longer change the job.
+The worker runs in the service process. Every `POLL_MS` it claims due jobs up to `WORKER_CONCURRENCY` (2). A claim gives the job a random owner token and a lease (`LEASE_MS`, 15 s); a heartbeat every `HEARTBEAT_MS` (5 s) renews it, saves progress and checks for a cancel request. Every write that finishes a job is fenced on that token, so a worker that lost its lease can no longer change the job.
 
 ## Errors
 

@@ -136,7 +136,7 @@ export class ExportApi {
     const sch = this.schedules;
     const sview = (/** @type {import('../types.js').ScheduleRow} */ x) => ({ schedule: Views.schedule(x) });
     const starget = (/** @type {FastifyRequest} */ r) => ({ type: 'schedule', id: id(r) });
-    const smeta = (/** @type {FastifyRequest} */ _r, /** @type {any} */ b) => (b?.schedule ? { source: b.schedule.source, format: b.schedule.format, cron: b.schedule.cron, enabled: b.schedule.enabled, filters: b.schedule.filters, notify: Boolean(b.schedule.notifyEmail) } : undefined);
+    const smeta = (/** @type {FastifyRequest} */ _r, /** @type {any} */ b) => (b?.schedule ? { source: b.schedule.source, format: b.schedule.format, cron: b.schedule.cron, timezone: b.schedule.timezone, catchUp: b.schedule.catchUp, enabled: b.schedule.enabled, filters: b.schedule.filters, notify: Boolean(b.schedule.notifyEmail) } : undefined);
 
     api.post('/schedules', { config: { idempotent: true, audit: AuditClient.route('atc-export.schedule.create', (_r, b) => ({ type: 'schedule', id: b.schedule.id }), smeta) }, ...write, schema: { body: Schemas.scheduleCreate } }, async (request, reply) => {
       const x = sch.create(/** @type {any} */ (request.body), who.of(request), request.apiKey.role);
@@ -195,7 +195,7 @@ export class ExportApi {
         `export_schedules ${this.schedules.schedules.count()}`,
         '# HELP export_schedule_runs_total Schedule firings in this process since start, by result.',
         '# TYPE export_schedule_runs_total counter',
-        ...['fired', 'skipped', 'failed'].map((k) => `export_schedule_runs_total{result="${k}"} ${this.runner ? this.runner.counters[/** @type {'fired'|'skipped'|'failed'} */ (k)] : 0}`),
+        ...['fired', 'skipped', 'failed', 'missed'].map((k) => `export_schedule_runs_total{result="${k}"} ${this.runner ? this.runner.counters[/** @type {'fired'|'skipped'|'failed'|'missed'} */ (k)] : 0}`),
         '# HELP export_worker_in_flight Jobs this process is running now.',
         '# TYPE export_worker_in_flight gauge',
         `export_worker_in_flight ${this.worker.inFlight.size}`,

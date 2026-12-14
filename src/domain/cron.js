@@ -1,12 +1,18 @@
 import { ExportError } from './errors.js';
+import { TimeZone } from './time-zone.js';
 
 /**
- * Five-field cron expressions evaluated in UTC: `minute hour day-of-month month day-of-week`.
+ * Five-field cron expressions evaluated in a time zone (IANA, see {@link TimeZone}):
+ * `minute hour day-of-month month day-of-week`.
  * Each field takes `*`, numbers, ranges `a-b`, steps `*\/n`, `a-b/n`, `a/n` and comma lists; months
  * and weekdays also take English abbreviations (`jan`, `mon`); weekday `7` is Sunday like `0`.
  * Macros: `@hourly`, `@daily` (`@midnight`), `@weekly`, `@monthly`, `@yearly` (`@annually`). When both
  * day fields are restricted a day matches either one (the classic Vixie cron rule). Seconds,
  * `L`, `W`, `#` and `?` are not supported.
+ *
+ * Daylight saving time: a wall time that does not exist (clocks set forward) fires at the same
+ * distance after the jump (02:30 in a 02:00 → 03:00 gap fires at 03:30); a wall time that occurs
+ * twice (clocks set back) fires once, at its first occurrence.
  */
 export class Cron {
   static MACROS = Object.freeze({ '@hourly': '0 * * * *', '@daily': '0 0 * * *', '@midnight': '0 0 * * *', '@weekly': '0 0 * * 0', '@monthly': '0 0 1 * *', '@yearly': '0 0 1 1 *', '@annually': '0 0 1 1 *' });
@@ -52,11 +58,33 @@ export class Cron {
   }
 
   /**
-   * The first minute strictly after `after` (epoch ms) the expression fires at; null if none within {@link HORIZON_MS}.
+   * The first minute strictly after `after` (epoch ms) the expression fires at in `zone`; null if
+   * none within {@link HORIZON_MS}.
+   * @param {number} after
+   * @param {string} [zone] Canonical IANA name ({@link TimeZone.canonical}), default UTC.
+   * @returns {number|null}
+   */
+  next(after, zone = 'UTC') {
+    if (zone === 'UTC') return this.#nextWall(after);
+    let from = TimeZone.wall(after, zone);
+    // A wall time in a repeated hour maps to its first occurrence, which can lie at or before
+    // `after`: look further. Bounded by the minutes of one repeated hour plus slack.
+    for (let i = 0; i < 1_000; i++) {
+      const wall = this.#nextWall(from);
+      if (wall === null) return null;
+      const t = TimeZone.instant(wall, zone);
+      if (t > after) return t;
+      from = wall;
+    }
+    return null;
+  }
+
+  /**
+   * The first wall-clock minute strictly after wall time `after` that matches.
    * @param {number} after
    * @returns {number|null}
    */
-  next(after) {
+  #nextWall(after) {
     const f = this.f;
     let t = Math.floor(after / 60_000) * 60_000 + 60_000;
     const limit = t + Cron.HORIZON_MS;

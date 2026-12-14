@@ -131,5 +131,12 @@ export class Database extends CoreDatabase {
     ALTER TABLE jobs ADD COLUMN schedule_id TEXT;
     CREATE INDEX jobs_schedule ON jobs (schedule_id, created_at DESC) WHERE schedule_id IS NOT NULL;
     `,
+    `
+    -- Schedules evaluate their cron in an IANA time zone, and say what happens to runs missed while
+    -- no process held the schedule lease: 'none' skips them, 'one' runs once, 'all' queues each.
+    -- Rows from before keep their UTC evaluation and skip missed runs.
+    ALTER TABLE schedules ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC';
+    ALTER TABLE schedules ADD COLUMN catch_up TEXT NOT NULL DEFAULT 'none' CHECK (catch_up IN ('none', 'one', 'all'));
+    `,
   ];
 }

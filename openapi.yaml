@@ -334,11 +334,13 @@ paths:
         - $ref: '#/components/parameters/IdempotencyKeyHeader'
       summary: Create a recurring export
       description: >
-        A 5-field cron (UTC) plus the export body of `POST /v1/exports`, checked the same way when saved
+        A 5-field cron evaluated in `timezone` (IANA) plus the export body of `POST /v1/exports`, checked the same way when saved
         (`UNKNOWN_SOURCE`, `INVALID_FILTER`, `INVALID_COLUMNS`, `INVALID_OPTIONS`, `NOTIFY_DISABLED`; personal-data
         sources need an `admin` key). The worker fires it (one process at a time holds a lease); every firing
-        creates an ordinary job with `scheduleId`. Missed runs fire once; a firing while the previous job is
-        still queued or running is skipped. More than `SCHEDULES_MAX` schedules: `429 QUOTA_EXCEEDED`.
+        creates an ordinary job with `scheduleId`. Runs missed while no process held the lease follow
+        `catchUp` (`none` skipped, `one` run once, `all` one job each, the newest 100), decided when a process
+        takes the lease; a run less than 10 s late is on time. A firing while the previous job is still queued
+        or running is skipped. More than `SCHEDULES_MAX` schedules: `429 QUOTA_EXCEEDED`.
       tags: [schedules]
       x-required-role: write
       requestBody:
@@ -381,7 +383,7 @@ paths:
       summary: Change, pause or resume a schedule
       description: >
         Any subset of the create fields; `null` clears `name`, `columns`, `compress` and `notifyEmail`. The
-        resulting export is checked again with the caller's role. A new `cron`, or enabling a disabled schedule,
+        resulting export is checked again with the caller's role. A new `cron` or `timezone`, or enabling a disabled schedule,
         counts from now; disabling sets `nextRunAt` to null. Changing `format` drops the stored CSV options unless
         `csv` is sent.
       tags: [schedules]
@@ -397,6 +399,8 @@ paths:
               properties:
                 name: { type: [string, "null"], minLength: 1, maxLength: 100 }
                 cron: { type: string, minLength: 1, maxLength: 100 }
+                timezone: { $ref: "#/components/schemas/TimeZone" }
+                catchUp: { $ref: "#/components/schemas/CatchUp" }
                 enabled: { type: boolean }
                 source: { type: string, pattern: "^atc-[a-z][a-z0-9-]{0,30}$" }
                 format: { $ref: "#/components/schemas/Format" }
@@ -490,7 +494,7 @@ components:
       schema: { $ref: "#/components/schemas/ExportId" }
   responses:
     BadRequest:
-      description: "`VALIDATION_FAILED`, `UNKNOWN_SOURCE`, `INVALID_FILTER`, `INVALID_OPTIONS`, `INVALID_COLUMNS`, `INVALID_CRON`, `NOTIFY_DISABLED` or `INVALID_CURSOR`."
+      description: "`VALIDATION_FAILED`, `UNKNOWN_SOURCE`, `INVALID_FILTER`, `INVALID_OPTIONS`, `INVALID_COLUMNS`, `INVALID_CRON`, `INVALID_TIMEZONE`, `NOTIFY_DISABLED` or `INVALID_CURSOR`."
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorEnvelope" }
@@ -534,13 +538,25 @@ components:
   schemas:
     ExportId: { type: string, pattern: "^exp_[0-9a-z]{6,12}[0-9a-f]{16}$" }
     ScheduleId: { type: string, pattern: "^sch_[0-9a-z]{6,12}[0-9a-f]{16}$" }
+    TimeZone:
+      type: string
+      minLength: 1
+      maxLength: 64
+      pattern: "^[A-Za-z][A-Za-z0-9_+/-]*$"
+      description: "IANA time zone (`Europe/Istanbul`, `UTC`), stored in canonical form. Unknown to `Intl`: `400 INVALID_TIMEZONE`. A wall time skipped by DST fires after the jump by the same distance; a repeated wall time fires once, at its first occurrence."
+    CatchUp:
+      type: string
+      enum: [none, one, all]
+      description: "Runs missed while the service was down: `none` skipped (noted in `lastError`), `one` collapsed into one run, `all` one job per missed run (the newest 100)."
     ScheduleRequest:
       type: object
       additionalProperties: false
-      required: [cron, source, format]
+      required: [cron, timezone, catchUp, source, format]
       properties:
         name: { type: string, minLength: 1, maxLength: 100 }
-        cron: { type: string, minLength: 1, maxLength: 100, description: "5 fields, UTC: `*`, numbers, `a-b`, `*/n`, lists, month/weekday names, `@hourly|@daily|@weekly|@monthly|@yearly`. Invalid or never firing: `400 INVALID_CRON`." }
+        cron: { type: string, minLength: 1, maxLength: 100, description: "5 fields, evaluated in `timezone`: `*`, numbers, `a-b`, `*/n`, lists, month/weekday names, `@hourly|@daily|@weekly|@monthly|@yearly`. Invalid or never firing: `400 INVALID_CRON`." }
+        timezone: { $ref: "#/components/schemas/TimeZone" }
+        catchUp: { $ref: "#/components/schemas/CatchUp" }
         enabled: { type: boolean, default: true }
         source: { type: string, pattern: "^atc-[a-z][a-z0-9-]{0,30}$" }
         format: { $ref: "#/components/schemas/Format" }
@@ -560,7 +576,8 @@ components:
         id: { $ref: "#/components/schemas/ScheduleId" }
         name: { type: [string, "null"] }
         cron: { type: string }
-        timezone: { type: string, const: UTC }
+        timezone: { $ref: "#/components/schemas/TimeZone" }
+        catchUp: { $ref: "#/components/schemas/CatchUp" }
         enabled: { type: boolean }
         source: { type: string }
         format: { $ref: "#/components/schemas/Format" }
@@ -590,7 +607,7 @@ components:
               type: string
               description: >-
                 Stable machine-readable error code: `VALIDATION_FAILED`, `UNKNOWN_SOURCE`, `INVALID_FILTER`,
-                `INVALID_OPTIONS`, `INVALID_COLUMNS`, `INVALID_CRON`, `NOTIFY_DISABLED`, `INVALID_CURSOR` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403);
+                `INVALID_OPTIONS`, `INVALID_COLUMNS`, `INVALID_CRON`, `INVALID_TIMEZONE`, `NOTIFY_DISABLED`, `INVALID_CURSOR` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403);
                 `EXPORT_NOT_FOUND`, `SCHEDULE_NOT_FOUND`, `NOT_FOUND` (unknown route, 404); `INVALID_STATE`, `NO_FILE`, `IDEMPOTENCY_MISMATCH`,
                 `IDEMPOTENCY_IN_PROGRESS` (409); `RATE_LIMITED`, `QUOTA_EXCEEDED` (429); `MEDIA_ERROR` (502, a download whose file atc-media
                 cannot sign). A failed job's own `error.code` is `UPSTREAM_ERROR`, `MEDIA_ERROR`, `TOO_MANY_ROWS`, `TOO_LARGE`

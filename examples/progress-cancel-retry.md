@@ -18,7 +18,7 @@ ecurl $EXPORT/v1/exports/exp_mv7nhnir3b3cab534a3d9f1e
 { "export": { "status": "running", "attempts": 1, "progress": { "rows": 41200, "bytes": 5832110 }, "startedAt": "2026-10-14T09:00:01.000Z" } }
 ```
 
-`progress` is updated with every heartbeat (`HEARTBEAT_MS`, 15 s). When finished: `status`, `finishedAt`, `file.name`, `expiresAt` (when retention removes it) and, for failures, `error.code` and `error.message`.
+`progress` is updated with every heartbeat (`HEARTBEAT_MS`, 5 s). When finished: `status`, `finishedAt`, `file.name`, `expiresAt` (when retention removes it) and, for failures, `error.code` and `error.message`.
 
 List and filter:
 

@@ -1,11 +1,13 @@
 import { Cron } from './cron.js';
 import { ExportError } from './errors.js';
+import { TimeZone } from './time-zone.js';
 
 /** @typedef {import('../types.js').ScheduleRow} ScheduleRow */
 /** @typedef {import('./export-service.js').ExportInput} ExportInput */
 /**
- * @typedef {ExportInput & { name?: string, cron: string, enabled?: boolean }} ScheduleInput
- * @typedef {{ name?: string|null, cron?: string, enabled?: boolean, source?: string, format?: import('../types.js').Format, filters?: Record<string, string>, csv?: import('../types.js').CsvOptions, columns?: { key: string, header?: string }[]|null, compress?: 'gzip'|null, notifyEmail?: string|null }} SchedulePatch
+ * @typedef {'none'|'one'|'all'} CatchUp
+ * @typedef {ExportInput & { name?: string, cron: string, timezone: string, catchUp: CatchUp, enabled?: boolean }} ScheduleInput
+ * @typedef {{ name?: string|null, cron?: string, timezone?: string, catchUp?: CatchUp, enabled?: boolean, source?: string, format?: import('../types.js').Format, filters?: Record<string, string>, csv?: import('../types.js').CsvOptions, columns?: { key: string, header?: string }[]|null, compress?: 'gzip'|null, notifyEmail?: string|null }} SchedulePatch
  */
 
 /**
@@ -40,16 +42,17 @@ export class ScheduleService {
    */
   create(input, actor, role) {
     const cron = Cron.parse(input.cron);
+    const timezone = TimeZone.canonical(input.timezone);
     const v = this.exports.validate(input, role);
     if (this.schedules.count() >= this.max) throw new ExportError('QUOTA_EXCEEDED', `at most ${this.max} schedules are kept (SCHEDULES_MAX); delete one first`);
     const now = this.now();
     const enabled = input.enabled ?? true;
-    return this.schedules.insert({ name: input.name ?? null, cron: cron.expression, source: v.source.id, format: input.format, filters: v.filters, options: v.options, notifyEmail: v.notifyEmail, enabled, nextRunAt: enabled ? cron.next(now) : null, createdBy: actor }, now);
+    return this.schedules.insert({ name: input.name ?? null, cron: cron.expression, timezone, catchUp: input.catchUp, source: v.source.id, format: input.format, filters: v.filters, options: v.options, notifyEmail: v.notifyEmail, enabled, nextRunAt: enabled ? cron.next(now, timezone) : null, createdBy: actor }, now);
   }
 
   /**
    * Change some fields. The resulting export is checked again as a whole with the caller's role;
-   * a new cron, or enabling a disabled schedule, starts counting from now. When the format changes,
+   * a new cron or time zone, or enabling a disabled schedule, starts counting from now. When the format changes,
    * the stored CSV options are dropped unless the patch sends new ones.
    * @param {string} id @param {SchedulePatch} patch @param {import('../types.js').KeyRole} role
    */
@@ -69,13 +72,14 @@ export class ScheduleService {
     };
     const v = this.exports.validate(merged, role);
     const cron = Cron.parse(patch.cron ?? s.cron);
+    const timezone = patch.timezone === undefined ? s.timezone : TimeZone.canonical(patch.timezone);
     const enabled = patch.enabled ?? s.enabled === 1;
     const now = this.now();
-    const restart = patch.cron !== undefined || (enabled && s.enabled !== 1);
-    const nextRunAt = !enabled ? null : restart || s.next_run_at === null ? cron.next(now) : s.next_run_at;
+    const restart = patch.cron !== undefined || timezone !== s.timezone || (enabled && s.enabled !== 1);
+    const nextRunAt = !enabled ? null : restart || s.next_run_at === null ? cron.next(now, timezone) : s.next_run_at;
     return /** @type {ScheduleRow} */ (this.schedules.update(id, {
       ...(patch.name !== undefined ? { name: patch.name } : {}),
-      cron: cron.expression, source: v.source.id, format, filters: JSON.stringify(v.filters), options: JSON.stringify(v.options),
+      cron: cron.expression, timezone, catch_up: patch.catchUp ?? s.catch_up, source: v.source.id, format, filters: JSON.stringify(v.filters), options: JSON.stringify(v.options),
       notify_email: v.notifyEmail, enabled: enabled ? 1 : 0, next_run_at: nextRunAt,
     }, now));
   }

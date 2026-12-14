@@ -42,7 +42,7 @@ npm run typecheck
 - **Worker**: in-process, `WORKER_CONCURRENCY` jobs at a time. Each claim carries an owner token and a lease that a heartbeat renews; every finishing write is fenced on the token, and the run's spool file is named after it. Expired leases (crash, hang) are reclaimed, at start too (a job whose lease is still live is left to the process renewing it); on shutdown running jobs go back to the queue.
 - **Output**: written page by page to a local spool file (`SPOOL_DIR`), with a checkpoint (next cursor, rows, bytes) after every page; then streamed in 64 KiB chunks into `PUT /v1/files` of atc-media as a private file. A rerun after a transient failure, a restart or a lost lease truncates the spool to the last checkpoint and continues from the saved cursor, so a large export does not read its source again. `atc-audit` (one streamed response, no pages) starts over. The spool file is removed when the job finishes.
 - **Formats**: CSV (RFC 4180, formula-injection guarded, optional `;`/tab delimiter and BOM), NDJSON, and XLSX (a minimal OOXML workbook written in this repo: one sheet, inline strings, numbers as numbers, ISO dates as date cells, bold frozen header row; at most 1 048 575 data rows). `columns: [{ key, header? }]` picks and orders the source's columns and renames their headers (NDJSON keeps only the picked keys). `compress: "gzip"` stores a CSV or NDJSON export as `.csv.gz` / `.ndjson.gz` (the file itself is gzip, no `Content-Encoding`). `EXPORT_MAX_ROWS` and `EXPORT_MAX_BYTES` count the rows and the uncompressed bytes.
-- **Schedules**: a cron (5 fields, UTC) plus the same export spec as `POST /v1/exports`, checked the same way when saved. The worker's loop fires due schedules (one process at a time holds a lease) and each firing creates an ordinary job carrying `scheduleId`. Missed runs fire once; a firing while the previous job is still queued or running is skipped; a firing that cannot create its job records `lastError` and the schedule stays.
+- **Schedules**: a cron (5 fields) evaluated in an IANA `timezone`, a `catchUp` policy for runs missed while the service was down (`none` skip, `one` run once, `all` queue each), plus the same export spec as `POST /v1/exports`, checked the same way when saved. The worker's loop fires due schedules (one process at a time holds a lease) and each firing creates an ordinary job carrying `scheduleId`. Missed runs fire once; a firing while the previous job is still queued or running is skipped; a firing that cannot create its job records `lastError` and the schedule stays.
 - **Sources**: only those with `SOURCE_<NAME>_URL` and `SOURCE_<NAME>_API_KEY` are offered (`GET /v1/sources` lists them with their filters and CSV columns).
 
 | Source | Reads | Filters |
@@ -80,13 +80,13 @@ All `/v1/*` routes and `/metrics` need `Authorization: Bearer <secret>`. Full co
 | GET | `/v1/exports/:id/download` | read | `{ url, expiresAt }` signed media URL, `DOWNLOAD_TTL_SEC` |
 | DELETE | `/v1/exports/:id` | write | Deletes the job, then its media file (a file that cannot be removed then is logged, never a dangling job); not while running |
 | GET | `/v1/stats` | read | Queued, running, last 24 h (succeeded, failed, cancelled, rows, bytes), stored bytes, per source, schedules |
-| POST | `/v1/schedules` | write | `{ name?, cron, enabled?, source, format, filters?, columns?, compress?, csv?, notifyEmail? }` → `201` schedule (personal-data sources need `admin`) |
+| POST | `/v1/schedules` | write | `{ name?, cron, timezone, catchUp, enabled?, source, format, filters?, columns?, compress?, csv?, notifyEmail? }` → `201` schedule (personal-data sources need `admin`) |
 | GET | `/v1/schedules` | read | Newest first; `enabled`, `source`, `limit`, `cursor` |
 | GET | `/v1/schedules/:id` | read | Schedule with `nextRunAt`, `lastRunAt`, `lastJobId`, `lastError`, `runs` |
 | PATCH | `/v1/schedules/:id` | write | Any subset of the create fields (`null` clears `name`, `columns`, `compress`, `notifyEmail`); the export is checked again with the caller's role |
 | DELETE | `/v1/schedules/:id` | write | Deletes the schedule; jobs it created stay |
 
-Errors are `{ "error": { "code", "message", "details"? } }`: `VALIDATION_FAILED`, `UNKNOWN_SOURCE`, `INVALID_FILTER`, `INVALID_OPTIONS`, `INVALID_COLUMNS`, `INVALID_CRON`, `NOTIFY_DISABLED`, `INVALID_CURSOR` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `EXPORT_NOT_FOUND`, `SCHEDULE_NOT_FOUND`, `NOT_FOUND` (404); `INVALID_STATE`, `NO_FILE`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `RATE_LIMITED`, `QUOTA_EXCEEDED` (429); `MEDIA_ERROR` (502). A job's own `error.code` is one of `UPSTREAM_ERROR`, `MEDIA_ERROR`, `TOO_MANY_ROWS`, `TOO_LARGE`, `INTERRUPTED`. Full contract: [openapi.yaml](openapi.yaml).
+Errors are `{ "error": { "code", "message", "details"? } }`: `VALIDATION_FAILED`, `UNKNOWN_SOURCE`, `INVALID_FILTER`, `INVALID_OPTIONS`, `INVALID_COLUMNS`, `INVALID_CRON`, `INVALID_TIMEZONE`, `NOTIFY_DISABLED`, `INVALID_CURSOR` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `EXPORT_NOT_FOUND`, `SCHEDULE_NOT_FOUND`, `NOT_FOUND` (404); `INVALID_STATE`, `NO_FILE`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `RATE_LIMITED`, `QUOTA_EXCEEDED` (429); `MEDIA_ERROR` (502). A job's own `error.code` is one of `UPSTREAM_ERROR`, `MEDIA_ERROR`, `TOO_MANY_ROWS`, `TOO_LARGE`, `INTERRUPTED`. Full contract: [openapi.yaml](openapi.yaml).
 
 ## Conventions
 
@@ -115,7 +115,7 @@ All configuration is environment variables; [.env.example](.env.example) documen
 | `COMPLETION_WEBHOOK_ALLOW_PRIVATE` | `false` | Allow a receiver on a private or loopback address |
 | `WEBHOOK_OUT_URL`, `WEBHOOK_OUT_API_KEY` | empty | Publish the same events through atc-webhook-out (both or neither; a `publish`-role key there) |
 | `WORKER_CONCURRENCY`, `POLL_MS` | `2`, `1000` | Parallel exports, queue polling |
-| `LEASE_MS`, `HEARTBEAT_MS`, `DRAIN_MS` | `60000`, `15000`, `10000` | Lease, heartbeat (≤ half the lease), shutdown hand-back window (≤ 25 s) |
+| `LEASE_MS`, `HEARTBEAT_MS`, `DRAIN_MS` | `15000`, `5000`, `10000` | Lease, heartbeat (≤ half the lease), shutdown hand-back window (≤ 25 s). After a crash, another process takes over running jobs and the schedule tick within `LEASE_MS` |
 | `MAX_ATTEMPTS`, `REQUEST_RETRIES` | `3`, `3` | Runs per job; retries per source request |
 | `UPSTREAM_TIMEOUT_MS`, `UPLOAD_TIMEOUT_MS` | `15000`, `600000` | Per source request; per upload |
 | `EXPORT_MAX_ROWS`, `EXPORT_MAX_BYTES` | `1000000`, `268435456` | Caps per export (256 MiB); atc-media must accept uploads that large from this key (`KEY_MAX_UPLOAD_BYTES` there) |
@@ -151,7 +151,8 @@ src/
   domain/
     export-service.js        create, cancel, retry, delete, download, stats
     schedule-service.js      schedule create, update, delete
-    cron.js                  5-field cron parser, next run (UTC)
+    cron.js                  5-field cron parser, next run in a time zone
+    time-zone.js             IANA zones through Intl: offsets, wall time to instant (DST gaps and repeats)
     encoder.js               CSV (RFC 4180, injection guard), NDJSON and XLSX rows
     errors.js                ExportError codes, statuses, transient flag
   output/                    ZipWriter (streamed deflate ZIP), XlsxPackage (OOXML parts), ZlibStream (gzip/deflate over a stream)
@@ -166,7 +167,7 @@ examples/, docs/READINESS.md
 ## Out of scope by design
 
 - XLSX beyond one plain sheet (formulas, several sheets, shared strings, column widths, ZIP64 files over 4 GiB), compression other than gzip, encryption at rest beyond what media provides.
-- Time zones in schedules (cron is evaluated in UTC), relative filter windows ("yesterday") and seconds in cron expressions.
+- Relative filter windows ("yesterday") and seconds in cron expressions.
 - Exporting a service that has no paged list API, or file contents from media.
 - Resuming an `atc-audit` export mid-run (its source is one streamed response) or an upload mid-file (the spool is uploaded again whole).
 - An API/worker process split; the worker always runs in the service process.

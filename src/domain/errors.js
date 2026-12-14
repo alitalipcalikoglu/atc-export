@@ -11,6 +11,7 @@ export class ExportError extends Error {
     INVALID_OPTIONS: 400,
     INVALID_COLUMNS: 400,
     INVALID_CRON: 400,
+    INVALID_TIMEZONE: 400,
     SCHEDULE_NOT_FOUND: 404,
     QUOTA_EXCEEDED: 429,
     NOTIFY_DISABLED: 400,
@@ -20,7 +21,6 @@ export class ExportError extends Error {
     TOO_LARGE: 422,
     UPSTREAM_ERROR: 502,
     MEDIA_ERROR: 502,
-    INVALID_CURSOR: 400,
     FORBIDDEN: 403,
   };
 

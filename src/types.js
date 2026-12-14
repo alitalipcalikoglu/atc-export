@@ -105,7 +105,9 @@
  * @typedef {object} ScheduleRow
  * @property {string} id
  * @property {string|null} name
- * @property {string} cron              5-field expression, UTC.
+ * @property {string} cron              5-field expression, evaluated in `timezone`.
+ * @property {string} timezone          Canonical IANA zone name.
+ * @property {'none'|'one'|'all'} catch_up  Runs missed while no process held the lease: skipped, run once, or each queued.
  * @property {string} source
  * @property {Format} format
  * @property {string} filters           JSON object.

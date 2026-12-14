@@ -35,9 +35,12 @@ export class Schemas {
   static scheduleIdParams = { type: 'object', properties: { id: Schemas.scheduleId }, required: ['id'] };
   static cron = { type: 'string', minLength: 1, maxLength: 100 };
   static scheduleName = { type: 'string', minLength: 1, maxLength: 100 };
+  /** IANA zone; checked against `Intl` in the domain (`INVALID_TIMEZONE`). */
+  static timezone = { type: 'string', minLength: 1, maxLength: 64, pattern: '^[A-Za-z][A-Za-z0-9_+/-]*$' };
+  static catchUp = { type: 'string', enum: ['none', 'one', 'all'] };
   static scheduleCreate = {
-    type: 'object', additionalProperties: false, required: ['cron', 'source', 'format'],
-    properties: { name: Schemas.scheduleName, cron: Schemas.cron, enabled: { type: 'boolean' }, ...Schemas.exportProperties },
+    type: 'object', additionalProperties: false, required: ['cron', 'timezone', 'catchUp', 'source', 'format'],
+    properties: { name: Schemas.scheduleName, cron: Schemas.cron, timezone: Schemas.timezone, catchUp: Schemas.catchUp, enabled: { type: 'boolean' }, ...Schemas.exportProperties },
   };
   /** Any subset; `null` clears `name`, `columns`, `compress` and `notifyEmail`. */
   static schedulePatch = {
@@ -45,6 +48,8 @@ export class Schemas {
     properties: {
       name: { anyOf: [Schemas.scheduleName, { type: 'null' }] },
       cron: Schemas.cron,
+      timezone: Schemas.timezone,
+      catchUp: Schemas.catchUp,
       enabled: { type: 'boolean' },
       source: Schemas.exportProperties.source,
       format: Schemas.exportProperties.format,

@@ -20,7 +20,7 @@ One event per completed request, `outcome: "success"` for 2xx, `"denied"` when t
 | `atc-export.export.retry` | `POST /v1/exports/:id/retry` | |
 | `atc-export.export.download` | `GET /v1/exports/:id/download` | |
 | `atc-export.export.delete` | `DELETE /v1/exports/:id` | |
-| `atc-export.schedule.create` | `POST /v1/schedules` | `source`, `format`, `cron`, `enabled`, `filters`, `notify` |
+| `atc-export.schedule.create` | `POST /v1/schedules` | `source`, `format`, `cron`, `timezone`, `catchUp`, `enabled`, `filters`, `notify` |
 | `atc-export.schedule.update` | `PATCH /v1/schedules/:id` | the same, after the change |
 | `atc-export.schedule.delete` | `DELETE /v1/schedules/:id` | |
 
@@ -28,7 +28,7 @@ Schedule events have the target `{ "type": "schedule", "id": "<sch_…>" }`. Eac
 
 | Action | When | Actor | `outcome` and `meta` |
 |---|---|---|---|
-| `atc-export.schedule.run` | a schedule fired | `{ "type": "service", "id": "atc-export" }` | `success` with `job`, `source`, `format`; `failure` with `skipped: true, previous` (the last job was still active) or `reason` (the error code, e.g. `UNKNOWN_SOURCE`) |
+| `atc-export.schedule.run` | a schedule fired | `{ "type": "service", "id": "atc-export" }` | `success` with `job`, `source`, `format` (plus `catchUp: "all"` and `dueAt` for each missed run queued at takeover); `failure` with `skipped: true, previous` (the last job was still active), `skipped: true, reason: "MISSED", catchUp: "none", since` (missed runs skipped), or `reason` (the error code, e.g. `UNKNOWN_SOURCE`) |
 
 Exported data never appears in events. Query the audit service by `source=atc-export` or `actionPrefix=atc-export.`.
 

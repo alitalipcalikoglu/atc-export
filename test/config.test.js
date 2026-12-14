@@ -12,6 +12,8 @@ test('Config: defaults, roles, configured sources only', () => {
   assert.deepEqual(Object.keys(c.sources), ['atc-audit', 'atc-auth', 'atc-content']);
   assert.deepEqual(c.limits, { maxRows: 1000000, maxBytes: 268435456, retentionDays: 7, downloadTtlSec: 300 });
   assert.equal(c.worker.concurrency, 2);
+  const d = Config.fromEnv(testEnv(URL_, { PORT: '', LEASE_MS: '', HEARTBEAT_MS: '' }));
+  assert.deepEqual([d.worker.leaseMs, d.worker.heartbeatMs], [15_000, 5_000], 'a crashed worker\'s jobs are taken over within 15 s');
   assert.equal(c.appName, 'atc-web');
   assert.ok(Object.isFrozen(c) && Object.isFrozen(c.worker) && Object.isFrozen(c.sources));
   assert.equal(Config.fromEnv(testEnv(URL_, { NOTIFY_URL: '', NOTIFY_API_KEY: '' })).notify, null);
