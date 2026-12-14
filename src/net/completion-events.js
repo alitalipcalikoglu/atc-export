@@ -26,7 +26,7 @@ export class CompletionEvents {
    * @param {object} o
    * @param {CompletionWebhook|null} o.webhook
    * @param {import('./service-http.js').ServiceHttp|null} o.webhookOut
-   * @param {number} o.timeoutMs  Per attempt.
+   * @param {number} o.timeoutMs  Per attempt: address lookup, connect and response together.
    * @param {number} o.retries    Retries per target on network errors, timeouts, 408/425/429/5xx.
    * @param {() => number} [o.now]
    * @param {NetGuard} [o.guard]  Injected in tests; built from `webhook` otherwise.
@@ -93,7 +93,11 @@ export class CompletionEvents {
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
       try {
-        const target = await guard.resolve(webhook.url);
+        // One budget per attempt: the address lookup races it and its time is taken from the request.
+        const started = performance.now();
+        const target = await guard.resolve(webhook.url, { signal: AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]) });
+        const left = Math.floor(this.timeoutMs - (performance.now() - started));
+        if (left <= 0) throw new NetGuardError('TIMEOUT', `completion webhook: the address lookup used the ${this.timeoutMs} ms budget`, { retryable: true, statusCode: 504 });
         const t = Math.floor(this.now() / 1000);
         const path = `${target.url.pathname}${target.url.search}`;
         await HttpCaller.send(target, 'POST', {
@@ -103,7 +107,7 @@ export class CompletionEvents {
           'x-export-event': event.type,
           'x-export-delivery': event.id,
           [CompletionEvents.SIGNATURE_HEADER]: Signer.sign(body, t, [webhook.secret], { method: 'POST', path }),
-        }, body, this.timeoutMs, 'completion webhook', { signal });
+        }, body, left, 'completion webhook', { signal });
         return;
       } catch (err) {
         const retryable = err instanceof NetGuardError ? err.retryable : err instanceof CallError ? err.retryable : false;

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { after, before, test } from 'node:test';
-import { Signer } from '@atc-web/atc-service-core/http';
+import { NetGuard, Signer } from '@atc-web/atc-service-core/http';
+import { CompletionEvents } from '../src/net/completion-events.js';
 import { Config, ConfigError } from '../src/config.js';
 import { UP_KEY, fakeUpstream, testEnv, testSystem } from './helpers.js';
 
@@ -90,4 +92,25 @@ test('events: private receivers need COMPLETION_WEBHOOK_ALLOW_PRIVATE; a job fai
   const lost = /** @type {any} */ (sys.jobs.get(k.id));
   assert.deepEqual([lost.status, lost.error_code, lost.event_status], ['failed', 'INTERRUPTED', 'sent']);
   assert.deepEqual(up.state.hooks.map((h) => JSON.parse(h.body).type), ['export.failed']);
+});
+
+test('events: a DNS lookup that outlives the per-attempt timeout fails with TIMEOUT at the deadline and sends nothing', async () => {
+  let hits = 0;
+  const server = createServer((_req, res) => { hits += 1; res.writeHead(200).end(); });
+  await new Promise((r) => server.listen(0, '127.0.0.1', () => r(undefined)));
+  try {
+    const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port;
+    const lookup = /** @type {any} */ (() => new Promise((r) => setTimeout(() => r([{ address: '127.0.0.1', family: 4 }]), 600)));
+    const guard = new NetGuard({ allowHttp: true, allowPrivate: true, allowedHosts: ['hooks.example'], lookup });
+    const events = new CompletionEvents({ webhook: { url: `http://hooks.example:${port}/hook`, secret: SECRET, allowedHosts: ['hooks.example'], allowPrivate: true, allowHttp: true }, webhookOut: null, timeoutMs: 150, retries: 0, guard });
+    const job = /** @type {any} */ ({ id: 'exp_1', status: 'succeeded', attempts: 1, source: 'atc-auth', format: 'csv', rows: 1, bytes: 10, file_name: 'x.csv', error_code: null, finished_at: Date.now() });
+    const started = performance.now();
+    await assert.rejects(events.publish(job, new AbortController().signal), /address lookup|deadline passed/);
+    const took = performance.now() - started;
+    assert.ok(took >= 140 && took < 500, `ended at the 150 ms budget, took ${Math.round(took)} ms`);
+    await new Promise((r) => setTimeout(r, 650));
+    assert.equal(hits, 0, 'nothing sent after the lookup finally answered');
+  } finally {
+    server.close();
+  }
 });
