@@ -66,12 +66,9 @@ export class Source {
     return item;
   }
 
-  /** Whether {@link pages} can start at a saved cursor, so an interrupted export resumes there. */
-  get resumable() { return true; }
-
   /**
    * Pages of the list endpoint from `cursor` (null = the first page) until it runs out. `next` is
-   * the cursor of the page after this one, null on the last.
+   * the cursor of the page after this one, null on the last; an interrupted export resumes there.
    * @param {Record<string, string>} filters
    * @param {AbortSignal} signal
    * @param {string|null} [cursor]

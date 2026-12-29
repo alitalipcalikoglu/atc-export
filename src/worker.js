@@ -31,7 +31,6 @@ import { ZlibStream } from './output/zlib-stream.js';
 export class Worker {
   static MAINTENANCE_INTERVAL_MS = 3_600_000;
   static CHUNK_BYTES = 64 * 1024;
-  static CANCEL_CHECK_ROWS = 500;
 
   /**
    * @param {object} deps
@@ -286,7 +285,7 @@ export class Worker {
       const maxRows = job.format === 'xlsx' ? Math.min(this.limits.maxRows, Encoder.XLSX_MAX_ROWS - 1) : this.limits.maxRows;
       /** @type {string|null} */ let cursor = null;
       let spooled = false;
-      if (job.checkpoint_bytes !== null && source.resumable && await this.#adopt(job, path)) {
+      if (job.checkpoint_bytes !== null && await this.#adopt(job, path)) {
         progress.rows = Number(job.checkpoint_rows);
         progress.bytes = Number(job.checkpoint_bytes);
         cursor = job.checkpoint_cursor;
@@ -309,10 +308,10 @@ export class Worker {
           }
           const b = Buffer.from(text, 'utf8');
           if (progress.bytes + b.length > this.limits.maxBytes) throw new ExportError('TOO_LARGE', `export exceeds EXPORT_MAX_BYTES (${this.limits.maxBytes} bytes); narrow the filters`);
-          await fh.write(b);
+          await Worker.writeAll(fh, b);
           progress.bytes += b.length;
         };
-        if (!spooled && source.resumable) {
+        if (!spooled) {
           for await (const page of source.pages(filters, signal, cursor)) {
             await append(page.items);
             await fh.datasync();
@@ -320,13 +319,6 @@ export class Worker {
             beat();
             signal.throwIfAborted();
           }
-        } else if (!spooled) {
-          /** @type {Record<string, unknown>[]} */ let batch = [];
-          for await (const row of source.rows(filters, signal)) {
-            batch.push(row);
-            if (batch.length >= Worker.CANCEL_CHECK_ROWS) { await append(batch); batch = []; beat(); signal.throwIfAborted(); }
-          }
-          if (batch.length) await append(batch);
         }
       } finally {
         await fh.close();
@@ -379,6 +371,18 @@ export class Worker {
       if (failed) { await cleanup(); await this.#announce(job.id); }
     } finally {
       clearInterval(timer);
+    }
+  }
+
+  /**
+   * Write all of `data`: one `write` may store less than it was given, and the checkpoint counts on every byte.
+   * @param {import('node:fs/promises').FileHandle} fh @param {Buffer} data
+   */
+  static async writeAll(fh, data) {
+    for (let done = 0; done < data.length;) {
+      const { bytesWritten } = await fh.write(data, done, data.length - done);
+      if (bytesWritten === 0) throw new Error('the spool file takes no more data');
+      done += bytesWritten;
     }
   }
 

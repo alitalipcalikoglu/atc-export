@@ -16,7 +16,7 @@ Only sources whose `SOURCE_<NAME>_URL` and `SOURCE_<NAME>_API_KEY` are both set 
 
 | Source | Reads | Filters | Notes |
 |---|---|---|---|
-| `atc-audit` | `GET /v1/events/export` (streamed NDJSON) | `source`, `actionPrefix`, `outcome`, `actorId`, `targetType`, `targetId`, `from`, `to` | Oldest first; audit's own `EXPORT_MAX_ROWS` (100 000) caps it as well |
+| `atc-audit` | `GET /v1/events/export` (streamed NDJSON) | `source`, `actionPrefix`, `outcome`, `actorId`, `targetType`, `targetId`, `from`, `to` | Oldest first, in pages of 2 000; audit's own `EXPORT_MAX_ROWS` caps one page, never the export. Only this service's `EXPORT_MAX_ROWS` limits it, with `TOO_MANY_ROWS` |
 | `atc-auth` | `GET /v1/users` | `email` | No password hashes or tokens exist in that API |
 | `atc-shortlink` | `GET /v1/links` | `q`, `tag`, `status`, `createdBy` | Click counters as of the export |
 | `atc-flags` | `GET /v1/flags` | `q`, `tag`, `kind`, `archived` | `environments` is one JSON column in CSV |

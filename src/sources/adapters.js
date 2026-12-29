@@ -5,7 +5,10 @@ import { Source } from './source.js';
 
 const iso = { type: /** @type {const} */ ('string'), format: /** @type {const} */ ('date-time'), maxLength: 40 };
 
-/** Audit events, read through audit's own streaming export (oldest first, audit's EXPORT_MAX_ROWS applies). */
+/**
+ * Audit events, read through audit's own NDJSON export: oldest first, in pages of {@link pageSize}
+ * rows that continue at the cursor audit names, so its per-response row cap never cuts an export.
+ */
 export class AuditEventsSource extends Source {
   get id() { return 'atc-audit'; }
   get label() { return 'Audit events'; }
@@ -31,29 +34,47 @@ export class AuditEventsSource extends Source {
     return { seq: e.seq, id: e.id, at: e.at, source: e.source, action: e.action, outcome: e.outcome, actorType: actor?.type ?? null, actorId: actor?.id ?? null, targetType: target?.type ?? null, targetId: target?.id ?? null, ip: e.ip ?? null, userAgent: e.userAgent ?? null, requestId: e.requestId ?? null, meta: e.meta ?? null };
   }
 
-  /** One streamed response, no pages: an interrupted export of audit events starts over. */
-  get resumable() { return false; }
+  get pageSize() { return 2_000; }
 
   /** Longest NDJSON line accepted from atc-audit (an event is a few KiB). */
   static MAX_LINE_CHARS = 1_048_576;
 
   /**
-   * Streams NDJSON line by line; never holds more than one network chunk plus one partial line.
+   * A page is the last one when it is shorter than what audit gives at most: the limit asked for, or
+   * audit's own cap when that is lower. An answer that does not say so (a proxy that strips headers)
+   * is refused: the export could not tell a complete result from a cut one.
    * @param {Record<string, string>} filters
    * @param {AbortSignal} signal
+   * @param {string|null} [cursor]
+   * @returns {AsyncGenerator<{ items: Record<string, unknown>[], next: string|null }>}
    */
-  async *rows(filters, signal) {
-    const res = await this.http.request('GET', `/v1/events/export${Source.query({ ...filters, format: 'ndjson' })}`, { signal });
-    if (!res.body) return;
+  async *pages(filters, signal, cursor = null) {
+    for (;;) {
+      const { headers, body } = await this.http.stream(`/v1/events/export${Source.query({ ...filters, format: 'ndjson', limit: String(this.pageSize), cursor: cursor ?? '' })}`, signal);
+      /** @type {Record<string, unknown>[]} */
+      const items = [];
+      for await (const line of AuditEventsSource.#lines(body)) items.push(this.record(AuditEventsSource.#parse(line)));
+      const cap = Number(headers.get('x-export-max-rows'));
+      if (!Number.isSafeInteger(cap) || cap < 1) throw new ExportError('UPSTREAM_ERROR', 'atc-audit did not send X-Export-Max-Rows; the export cannot tell whether it is complete');
+      const next = items.length < Math.min(this.pageSize, cap) ? null : headers.get('x-next-cursor') ?? '';
+      if (next === '' || (next !== null && next === cursor)) throw new ExportError('UPSTREAM_ERROR', 'atc-audit did not send the cursor of the next page');
+      yield { items, next };
+      if (next === null) return;
+      cursor = next;
+    }
+  }
+
+  /** Non-empty lines of a byte stream; holds one network chunk plus one partial line. @param {AsyncIterable<Uint8Array>} body @returns {AsyncGenerator<string>} */
+  static async *#lines(body) {
     const decoder = new TextDecoder();
     let rest = '';
-    for await (const chunk of /** @type {AsyncIterable<Uint8Array>} */ (/** @type {unknown} */ (res.body))) {
+    for await (const chunk of body) {
       rest += decoder.decode(chunk, { stream: true });
       let nl;
       while ((nl = rest.indexOf('\n')) >= 0) {
         const line = rest.slice(0, nl).trim();
         rest = rest.slice(nl + 1);
-        if (line) yield this.record(AuditEventsSource.#parse(line));
+        if (line) yield line;
       }
       // What is left is one unfinished line: a line that never ends would otherwise grow without
       // bound (no audit event is anywhere near this). Checked after the complete lines are taken out,
@@ -61,7 +82,7 @@ export class AuditEventsSource extends Source {
       if (rest.length > AuditEventsSource.MAX_LINE_CHARS) throw new ExportError('UPSTREAM_ERROR', `atc-audit sent an NDJSON line over ${AuditEventsSource.MAX_LINE_CHARS} characters`, { transient: false });
     }
     rest += decoder.decode();
-    if (rest.trim()) yield this.record(AuditEventsSource.#parse(rest.trim()));
+    if (rest.trim()) yield rest.trim();
   }
 
   /** @param {string} line */

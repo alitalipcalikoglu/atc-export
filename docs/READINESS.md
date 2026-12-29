@@ -67,7 +67,8 @@ chunk); `BODY_LIMIT` 64 KiB; `RATE_LIMIT_MAX` 600 requests per key per minute; P
 `max_memory_restart` 300 MB.
 
 ## Timeouts
-Source request `UPSTREAM_TIMEOUT_MS` (15 s) per attempt (completion events too); whole upload `UPLOAD_TIMEOUT_MS` (10 min);
+Source request `UPSTREAM_TIMEOUT_MS` (15 s) per attempt (completion events too); for the streamed pages of
+atc-audit it is an idle timeout (the wait for the headers and for each next piece of the body); whole upload `UPLOAD_TIMEOUT_MS` (10 min);
 media sign/delete and notify use the upstream timeout. Lease `LEASE_MS` (15 s), heartbeat
 `HEARTBEAT_MS` (5 s, at most half the lease): a crashed worker's jobs are taken over within 15 s.
 
@@ -145,4 +146,7 @@ whose lease expired. Different hosts (network filesystems) are not supported.
 - **Media rejects the type** (ALLOWED_TYPES not extended): permanent `MEDIA_ERROR` on every export.
 - **Killed without shutdown**: running jobs are reclaimed once their lease expires (`LEASE_MS`, at start or by
   the next pass of any worker; counted as an attempt).
-- **Audit source capped**: audit's own `EXPORT_MAX_ROWS` truncates its export silently at that count.
+- **Source answer cut off** (connection broken or silent mid-body): transient; the run resumes at the last
+  checkpointed page.
+- **Audit's own row cap**: exports page past it. An answer without `X-Export-Max-Rows`, or a full page without
+  `X-Next-Cursor` (a proxy that strips headers), fails the export with `UPSTREAM_ERROR` instead of cutting it.

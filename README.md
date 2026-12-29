@@ -40,7 +40,7 @@ npm run typecheck
 
 - **Job**: `queued → running → succeeded | failed | cancelled`. Transient failures (network, timeout, 408/429/5xx) send it back to `queued` with a backoff until `MAX_ATTEMPTS`; permanent ones (4xx, caps) fail at once. `retry` queues a failed or cancelled job again from scratch (a failed or cancelled job keeps no checkpoint); `cancel` stops a queued job at once and a running one at its next heartbeat.
 - **Worker**: in-process, `WORKER_CONCURRENCY` jobs at a time. Each claim carries an owner token and a lease that a heartbeat renews; every finishing write is fenced on the token, and the run's spool file is named after it. Expired leases (crash, hang) are reclaimed, at start too (a job whose lease is still live is left to the process renewing it); on shutdown running jobs go back to the queue.
-- **Output**: written page by page to a local spool file (`SPOOL_DIR`), with a checkpoint (next cursor, rows, bytes) after every page; then streamed in 64 KiB chunks into `PUT /v1/files` of atc-media as a private file. A rerun after a transient failure, a restart or a lost lease truncates the spool to the last checkpoint and continues from the saved cursor, so a large export does not read its source again. `atc-audit` (one streamed response, no pages) starts over. The spool file is removed when the job finishes.
+- **Output**: written page by page to a local spool file (`SPOOL_DIR`), with a checkpoint (next cursor, rows, bytes) after every page; then streamed in 64 KiB chunks into `PUT /v1/files` of atc-media as a private file. A rerun after a transient failure, a restart or a lost lease truncates the spool to the last checkpoint and continues from the saved cursor, so a large export does not read its source again. `atc-audit` is read in pages of 2 000 events through its streaming export, past that service's own row cap: an export is complete or it fails. The spool file is removed when the job finishes.
 - **Formats**: CSV (RFC 4180, formula-injection guarded, optional `;`/tab delimiter and BOM), NDJSON, and XLSX (a minimal OOXML workbook written in this repo: one sheet, inline strings, numbers as numbers, ISO dates as date cells, bold frozen header row; at most 1 048 575 data rows). `columns: [{ key, header? }]` picks and orders the source's columns and renames their headers (NDJSON keeps only the picked keys). `compress: "gzip"` stores a CSV or NDJSON export as `.csv.gz` / `.ndjson.gz` (the file itself is gzip, no `Content-Encoding`). `EXPORT_MAX_ROWS` and `EXPORT_MAX_BYTES` count the rows and the uncompressed bytes.
 - **Schedules**: a cron (5 fields) evaluated in an IANA `timezone`, a `catchUp` policy for runs missed while the service was down (`none` skip, `one` run once, `all` queue each), plus the same export spec as `POST /v1/exports`, checked the same way when saved. The worker's loop fires due schedules (one process at a time holds a lease) and each firing creates an ordinary job carrying `scheduleId`. Missed runs fire once; a firing while the previous job is still queued or running is skipped; a firing that cannot create its job records `lastError` and the schedule stays.
 - **Sources**: only those with `SOURCE_<NAME>_URL` and `SOURCE_<NAME>_API_KEY` are offered (`GET /v1/sources` lists them with their filters and CSV columns).
@@ -117,7 +117,7 @@ All configuration is environment variables; [.env.example](.env.example) documen
 | `WORKER_CONCURRENCY`, `POLL_MS` | `2`, `1000` | Parallel exports, queue polling |
 | `LEASE_MS`, `HEARTBEAT_MS`, `DRAIN_MS` | `15000`, `5000`, `10000` | Lease, heartbeat (≤ half the lease), shutdown hand-back window (≤ 25 s). After a crash, another process takes over running jobs and the schedule tick within `LEASE_MS` |
 | `MAX_ATTEMPTS`, `REQUEST_RETRIES` | `3`, `3` | Runs per job; retries per source request |
-| `UPSTREAM_TIMEOUT_MS`, `UPLOAD_TIMEOUT_MS` | `15000`, `600000` | Per source request; per upload |
+| `UPSTREAM_TIMEOUT_MS`, `UPLOAD_TIMEOUT_MS` | `15000`, `600000` | Per source request; per upload. For the streamed `atc-audit` pages the first one bounds the silence (no bytes for that long), not the whole transfer |
 | `EXPORT_MAX_ROWS`, `EXPORT_MAX_BYTES` | `1000000`, `268435456` | Caps per export (256 MiB); atc-media must accept uploads that large from this key (`KEY_MAX_UPLOAD_BYTES` there) |
 | `SPOOL_DIR` | `./data/spool` | Local spool files and resume checkpoints; needs free space for the largest export in flight (times `WORKER_CONCURRENCY`) |
 | `EXPORT_RETENTION_DAYS` | `7` | Finished jobs and files are deleted after this |
@@ -157,7 +157,7 @@ src/
     errors.js                ExportError codes, statuses, transient flag
   output/                    ZipWriter (streamed deflate ZIP), XlsxPackage (OOXML parts), ZlibStream (gzip/deflate over a stream)
   sources/                   Source base (filters, cursor paging), one adapter per service, registry
-  net/                       ServiceHttp (retries), MediaClient (streamed upload, URLs, delete), Notifier, CompletionEvents (signed webhook, webhook-out publish)
+  net/                       ServiceHttp (retries, streamed answers with an idle timeout), MediaClient (streamed upload, URLs, delete), Notifier, CompletionEvents (signed webhook, webhook-out publish)
   store/                     JobStore (jobs, fenced state transitions), ScheduleStore (schedules, named leases)
   http/                      ExportApi routes, ApiKeyAuth, Schemas, Views
 test/                        node:test suites with a fake upstream for every service
@@ -169,7 +169,7 @@ examples/, docs/READINESS.md
 - XLSX beyond one plain sheet (formulas, several sheets, shared strings, column widths, ZIP64 files over 4 GiB), compression other than gzip, encryption at rest beyond what media provides.
 - Relative filter windows ("yesterday") and seconds in cron expressions.
 - Exporting a service that has no paged list API, or file contents from media.
-- Resuming an `atc-audit` export mid-run (its source is one streamed response) or an upload mid-file (the spool is uploaded again whole).
+- Resuming an upload mid-file (the spool is uploaded again whole).
 - An API/worker process split; the worker always runs in the service process.
 
 ## Completion events
@@ -193,7 +193,7 @@ With `AUDIT_URL` and `AUDIT_API_KEY` set, every completed write request and ever
 
 Request logs with request id and trace context; worker logs under `component: worker`. `/metrics` (jobs by status, last 24 h outcomes and bytes, stored bytes, per source, worker events, schedules and their firings), `/v1/stats` for dashboards, `/ready` with the worker state. See [docs/READINESS.md](docs/READINESS.md).
 
-Audit forwarding is observable too: `audit_forward_enabled`, `audit_forward_events_total{result="recorded|sent|dropped|failed"}` and `audit_forward_pending`. A rising `dropped`, or a `pending` that does not drain, means audit events are being lost or delayed; alert on it.
+Audit forwarding is observable too: `audit_forward_enabled`, `audit_forward_events_total{result="recorded|sent|dropped|failed"}`, `audit_forward_pending` and `audit_forward_refused_status` (the HTTP status with which the audit service currently refuses this one, 0 = none). A rising `dropped`, or a `pending` that does not drain, means audit events are being lost or delayed; alert on it.
 
 ## Backup / restore
 

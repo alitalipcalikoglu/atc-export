@@ -64,7 +64,7 @@ test('sources: only configured ones, filter validation, cursor paging, NDJSON st
   const events = [];
   for await (const r of sources.get('atc-audit').rows({ source: 'atc-auth' }, signal)) events.push(r);
   assert.deepEqual(events.map((e) => [e.seq, e.actorType, e.actorId]), [[1, 'user', 'u0'], [2, 'user', 'u1'], [3, 'user', 'u2']]);
-  assert.ok(up.state.seen.some((s) => s.url === '/v1/events/export?source=atc-auth&format=ndjson'));
+  assert.ok(up.state.seen.some((s) => s.url === '/v1/events/export?source=atc-auth&format=ndjson&limit=2000'));
   const keys = [];
   for await (const r of content.rows({ namespace: 'web', locale: 'tr-CY', missing: 'true' }, signal)) keys.push(r);
   assert.deepEqual(keys, [{ key: 'cart', description: '', value: null, placeholders: ['count'], mismatched: false, updatedAt: '2026-01-01T00:00:00.000Z' }]);
@@ -170,15 +170,16 @@ test('contract: export ids order as strings while the base-36 time part keeps 8 
 test('regression: an NDJSON line from atc-audit that never ends is capped (MAX_LINE_CHARS), permanently', async () => {
   const { AuditEventsSource } = await import('../src/sources/adapters.js');
   const body = `${JSON.stringify({ seq: 1, id: 'e1' })}\n${'x'.repeat(64)}`;
-  const http = /** @type {any} */ ({ request: async () => new Response(body) });
+  const http = /** @type {any} */ ({ stream: async () => ({ headers: new Headers(), body: new Response(body).body }) });
   const src = new AuditEventsSource(http);
   const saved = AuditEventsSource.MAX_LINE_CHARS;
   AuditEventsSource.MAX_LINE_CHARS = 32;
   try {
-    /** @type {unknown[]} */
-    const seen = [];
-    await assert.rejects(async () => { for await (const r of src.rows({}, new AbortController().signal)) seen.push(r.seq); }, (e) => fails('UPSTREAM_ERROR')(e) && !/** @type {ExportError} */ (e).transient);
-    assert.deepEqual(seen, [1], 'complete lines in the same chunk are read; only the unfinished line counts against the cap');
+    await assert.rejects(src.pages({}, new AbortController().signal).next(), (e) => fails('UPSTREAM_ERROR')(e) && /over 32 characters/.test(String(e)) && !/** @type {ExportError} */ (e).transient);
+    // Complete lines are never held against the cap, however many arrive in one chunk.
+    const short = `${'{"seq":1}\n'.repeat(50)}`;
+    const ok = new AuditEventsSource(/** @type {any} */ ({ stream: async () => ({ headers: new Headers({ 'x-export-max-rows': '100000' }), body: new Response(short).body }) }));
+    assert.equal((await ok.pages({}, new AbortController().signal).next()).value?.items.length, 50);
   } finally {
     AuditEventsSource.MAX_LINE_CHARS = saved;
   }

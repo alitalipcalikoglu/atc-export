@@ -6,8 +6,8 @@ The worker runs in the service process. Every `POLL_MS` it claims due jobs up to
 
 | Kind | Examples | What happens |
 |---|---|---|
-| Transient per request | network error, timeout, 408, 429, 5xx | Retried `REQUEST_RETRIES` (3) times with backoff (250 ms, 500 ms, 1 s ...) |
-| Transient per run | still failing after those retries; media 5xx during upload | Job back to `queued` with `nextRunAt` (30 s, 60 s, 120 s ... up to 10 min) until `MAX_ATTEMPTS` (3) |
+| Transient per request | network error, timeout, 408, 429, 5xx before the answer starts | Retried `REQUEST_RETRIES` (3) times with backoff (250 ms, 500 ms, 1 s ...) |
+| Transient per run | still failing after those retries; an answer that breaks off or stalls in the middle; media 5xx during upload | Job back to `queued` with `nextRunAt` (30 s, 60 s, 120 s ... up to 10 min) until `MAX_ATTEMPTS` (3) |
 | Permanent | 4xx from the source or media, `TOO_MANY_ROWS`, `TOO_LARGE`, bad filter at run time | `failed` at once |
 
 ## Resume
@@ -18,13 +18,13 @@ Rows go to a local spool file (`SPOOL_DIR/<job id>.<owner token>.csv`, one per r
 {"level":30,"job":"exp_…","rows":60000,"bytes":7340032,"msg":"export resumed from its checkpoint"}
 ```
 
-`/metrics` counts these in `export_worker_events_total{event="resumed"}`. If the spool file is gone or shorter than the checkpoint (another disk, wiped data), the run starts over. `atc-audit` exports are one streamed response without pages, so they always start over. The upload itself is not resumable: a failed upload sends the whole spool file again on the next run.
+`/metrics` counts these in `export_worker_events_total{event="resumed"}`. If the spool file is gone or shorter than the checkpoint (another disk, wiped data), the run starts over. The upload itself is not resumable: a failed upload sends the whole spool file again on the next run.
 
 Media receives only finished files; nothing partial is uploaded. The spool file is deleted when the job succeeds, fails or is cancelled, and the hourly retention pass removes spool files of jobs that no longer exist.
 
 ## Crash and restart
 
-A `running` job whose lease expired (the process crashed or hung) is queued again, or failed when its attempts are used up (`error.code: "INTERRUPTED"`). This happens at start and on every pass. A job whose lease is still live is never taken at start: another process may be running it. After a crash the job therefore waits up to `LEASE_MS` (60 s) before it runs again.
+A `running` job whose lease expired (the process crashed or hung) is queued again, or failed when its attempts are used up (`error.code: "INTERRUPTED"`). This happens at start and on every pass. A job whose lease is still live is never taken at start: another process may be running it. After a crash the job therefore waits up to `LEASE_MS` (15 s) before it runs again.
 
 ## Two processes on one database
 

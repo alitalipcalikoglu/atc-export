@@ -45,6 +45,9 @@ export async function fakeUpstream() {
     /** @type {{ body: string, headers: import('node:http').IncomingHttpHeaders, url: string }[]} */ hooks: [],
     hookStatus: 0,         // when set, the completion webhook answers this status
     /** @type {{ type: string, data: any, idempotencyKey: string|undefined }[]} */ published: [],
+    auditMaxRows: 100_000, // atc-audit's own EXPORT_MAX_ROWS
+    breakAudit: 0,         // next N audit pages after the first break off in the middle
+    dripMs: 0,             // delay between the lines of an audit page
     nextFile: 1,
   };
   const server = createServer((req, res) => {
@@ -63,8 +66,18 @@ export async function fakeUpstream() {
       return setTimeout(() => json(200, { items, nextCursor: next }), state.slowMs);
     }
     if (p === '/v1/events/export') {
-      res.writeHead(200, { 'content-type': 'application/x-ndjson' });
-      const lines = state.events.map((e) => `${JSON.stringify(e)}\n`).join('');
+      // Like atc-audit: capped at its own EXPORT_MAX_ROWS, the next cursor as a plain header only when `limit` is sent.
+      const after = Number(url.searchParams.get('cursor') ?? 0);
+      const asked = url.searchParams.get('limit');
+      const page = state.events.filter((e) => e.seq > after).slice(0, Math.min(Number(asked ?? Infinity), state.auditMaxRows));
+      res.writeHead(200, { 'content-type': 'application/x-ndjson', 'x-export-max-rows': String(state.auditMaxRows), ...(asked ? { 'x-next-cursor': String(page.at(-1)?.seq ?? (after || '')) } : {}) });
+      const lines = page.map((e) => `${JSON.stringify(e)}\n`).join('');
+      if (state.breakAudit > 0 && after > 0) { state.breakAudit--; res.write(lines.slice(0, 40)); return setTimeout(() => res.destroy(), 5); }
+      if (state.dripMs) {
+        const parts = lines.match(/.+\n/g) ?? [];
+        const drip = () => { const part = parts.shift(); if (part) { res.write(part); setTimeout(drip, state.dripMs); } else res.end(); };
+        return drip();
+      }
       // Split mid-line to prove the line reassembly.
       res.write(lines.slice(0, 17));
       return setTimeout(() => res.end(lines.slice(17)), 5);
