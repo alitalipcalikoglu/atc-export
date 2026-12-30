@@ -1,3 +1,4 @@
+import { ResponseBody } from '@atc-web/atc-service-core/http';
 import { ExportError } from '../domain/errors.js';
 import { ServiceHttp } from './service-http.js';
 
@@ -34,13 +35,11 @@ export class MediaClient {
       if (signal.aborted) throw err;
       throw new ExportError('MEDIA_ERROR', `atc-media upload failed: ${err instanceof Error ? err.message : String(err)}`, { transient: true });
     }
-    const text = await res.text().catch(() => '');
-    if (!res.ok) {
-      let message = `atc-media responded ${res.status}`;
-      try { const j = JSON.parse(text); if (j?.error?.message) message = `atc-media: ${j.error.message}`; } catch { /* not JSON */ }
-      throw new ExportError('MEDIA_ERROR', message, { transient: ServiceHttp.transient(res.status), details: { status: res.status } });
-    }
-    const file = JSON.parse(text).file;
+    if (!res.ok) throw new ExportError('MEDIA_ERROR', await ResponseBody.failure(res, 'atc-media'), { transient: ServiceHttp.transient(res.status), details: { status: res.status } });
+    const { file } = await ResponseBody.json(res).catch((err) => {
+      if (signal.aborted) throw err;
+      throw new ExportError('MEDIA_ERROR', `atc-media upload failed: ${err instanceof Error ? err.message : String(err)}`, { transient: true });
+    });
     return { id: String(file.id), name: String(file.name), size: Number(file.size) };
   }
 
@@ -51,14 +50,14 @@ export class MediaClient {
    */
   async url(id, ttlSec) {
     const res = await this.http.request('POST', `/v1/files/${encodeURIComponent(id)}/urls?ttl=${ttlSec}`, { signal: AbortSignal.timeout(this.http.timeoutMs) }).catch((err) => { throw MediaClient.#wrap(err); });
-    const original = (await res.json()).urls.original;
+    const { original } = (await ResponseBody.json(res).catch((err) => { throw MediaClient.#wrap(err); })).urls;
     return { url: String(original.url), expiresAt: original.expiresAt ?? null };
   }
 
   /** Delete the file; an already missing file counts as deleted. @param {string} id */
   async delete(id) {
     try {
-      await this.http.request('DELETE', `/v1/files/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(this.http.timeoutMs) });
+      await ResponseBody.discard(await this.http.request('DELETE', `/v1/files/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(this.http.timeoutMs) }));
     } catch (err) {
       if (err instanceof ExportError && /** @type {any} */ (err.details)?.status === 404) return;
       throw MediaClient.#wrap(err);

@@ -1,3 +1,5 @@
+import { ResponseBody } from '@atc-web/atc-service-core/http';
+
 /**
  * Completion e-mail through atc-notify's `generic` template. Idempotent per job attempt, so a
  * retried send never mails twice. Never carries the download URL (it is short-lived and
@@ -24,7 +26,7 @@ export class Notifier {
   async exportReady(job, result) {
     if (!this.http || !job.notify_email) return;
     const size = result.bytes >= 1_048_576 ? `${(result.bytes / 1_048_576).toFixed(1)} MB` : `${Math.max(1, Math.round(result.bytes / 1024))} KB`;
-    await this.http.request('POST', '/v1/messages', {
+    const res = await this.http.request('POST', '/v1/messages', {
       signal: AbortSignal.timeout(this.http.timeoutMs),
       headers: { 'idempotency-key': `atc-export:${job.id}:${job.attempts}` },
       body: {
@@ -43,5 +45,6 @@ export class Notifier {
         },
       },
     });
+    await ResponseBody.discard(res);
   }
 }

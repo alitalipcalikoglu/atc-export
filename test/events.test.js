@@ -126,7 +126,7 @@ test('events: a DNS lookup that outlives the per-attempt timeout fails with TIME
     const events = new CompletionEvents({ webhook: { url: `http://hooks.example:${port}/hook`, secret: SECRET, allowedHosts: ['hooks.example'], allowPrivate: true, allowHttp: true }, webhookOut: null, timeoutMs: 150, retries: 0, guard });
     const job = /** @type {any} */ ({ id: 'exp_1', status: 'succeeded', attempts: 1, source: 'atc-auth', format: 'csv', rows: 1, bytes: 10, file_name: 'x.csv', error_code: null, finished_at: Date.now() });
     const started = performance.now();
-    await assert.rejects(events.publish(job, new AbortController().signal), /address lookup|deadline passed/);
+    await assert.rejects(events.publish(job, new AbortController().signal), /^Error: completion webhook timed out after 150ms resolving the address$/);
     const took = performance.now() - started;
     assert.ok(took >= 140 && took < 500, `ended at the 150 ms budget, took ${Math.round(took)} ms`);
     await new Promise((r) => setTimeout(r, 650));

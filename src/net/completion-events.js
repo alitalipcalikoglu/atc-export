@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { CallError, HttpCaller, NetGuard, NetGuardError, Signer } from '@atc-web/atc-service-core/http';
+import { CallError, NetGuard, OutboundCall, ResponseBody, Signer } from '@atc-web/atc-service-core/http';
 
 /** @typedef {import('../types.js').JobRow} JobRow */
 /** @typedef {{ url: string, secret: string, allowedHosts: string[], allowPrivate: boolean, allowHttp: boolean }} CompletionWebhook */
@@ -76,7 +76,7 @@ export class CompletionEvents {
     if (!event || !this.enabled) return null;
     const results = await Promise.allSettled([
       this.webhook ? this.#post(event, signal) : Promise.resolve(),
-      this.webhookOut ? this.webhookOut.request('POST', '/v1/events', { signal, headers: { 'idempotency-key': event.id }, body: { type: event.type, data: event.data } }) : Promise.resolve(),
+      this.webhookOut ? this.webhookOut.request('POST', '/v1/events', { signal, headers: { 'idempotency-key': event.id }, body: { type: event.type, data: event.data } }).then(ResponseBody.discard) : Promise.resolve(),
     ]);
     const failed = results.filter((r) => r.status === 'rejected');
     if (failed.length) throw new Error(failed.map((r) => { const e = /** @type {PromiseRejectedResult} */ (r).reason; return e instanceof Error ? e.message : String(e); }).join('; '));
@@ -94,25 +94,20 @@ export class CompletionEvents {
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
       try {
-        // One budget per attempt: the address lookup races it and its time is taken from the request.
-        const started = performance.now();
-        const target = await guard.resolve(webhook.url, { signal: AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]) });
-        const left = Math.floor(this.timeoutMs - (performance.now() - started));
-        if (left <= 0) throw new NetGuardError('TIMEOUT', `completion webhook: the address lookup used the ${this.timeoutMs} ms budget`, { retryable: true, statusCode: 504 });
-        const t = Math.floor(this.now() / 1000);
-        const path = `${target.url.pathname}${target.url.search}`;
-        await HttpCaller.send(target, 'POST', {
-          'content-type': 'application/json',
-          'content-length': String(Buffer.byteLength(body)),
-          'user-agent': 'atc-export',
-          'x-export-event': event.type,
-          'x-export-delivery': event.id,
-          [CompletionEvents.SIGNATURE_HEADER]: Signer.sign(body, t, [webhook.secret], { method: 'POST', path }),
-        }, body, left, 'completion webhook', { signal });
+        await new OutboundCall({ timeoutMs: this.timeoutMs, label: 'completion webhook', signal }).send(guard, webhook.url, {
+          body,
+          headers: (target) => ({
+            'content-type': 'application/json',
+            'content-length': String(Buffer.byteLength(body)),
+            'user-agent': 'atc-export',
+            'x-export-event': event.type,
+            'x-export-delivery': event.id,
+            [CompletionEvents.SIGNATURE_HEADER]: Signer.sign(body, Math.floor(this.now() / 1000), [webhook.secret], { method: 'POST', path: `${target.url.pathname}${target.url.search}` }),
+          }),
+        });
         return;
       } catch (err) {
-        const retryable = err instanceof NetGuardError ? err.retryable : err instanceof CallError ? err.retryable : false;
-        if (!retryable || attempt >= this.retries || signal.aborted) throw err;
+        if (!(err instanceof CallError && err.retryable) || attempt >= this.retries || signal.aborted) throw err;
         await this.sleep(Math.min(10_000, 250 * 2 ** attempt), signal);
       }
     }

@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { ResponseBody, ResponseTooLargeError } from '@atc-web/atc-service-core/http';
 import { ExportError } from '../domain/errors.js';
 
 /** Ends a request that gets nothing for `ms`: started before each wait for the other side, stopped while the caller works. */
@@ -29,6 +30,9 @@ class IdleTimeout {
  * are retried with exponential backoff; everything else fails at once.
  */
 export class ServiceHttp {
+  /** Largest JSON answer read into memory: a full page of the largest records a source holds. */
+  static MAX_JSON = 64 * 1_048_576;
+
   /**
    * @param {object} o
    * @param {string} o.id               Service id, used in errors.
@@ -84,11 +88,9 @@ export class ServiceHttp {
         throw new ExportError('UPSTREAM_ERROR', `${this.id} unreachable: ${err instanceof Error ? err.message : String(err)}`, { transient: true });
       }
       if (res.ok) return res;
-      const text = await res.text().catch(() => '');
+      const message = await ResponseBody.failure(res, this.id);
       idle?.stop();
       if (retry && ServiceHttp.transient(res.status) && attempt < this.retries) { await this.sleep(ServiceHttp.backoffMs(attempt), signal); continue; }
-      let message = `${this.id} responded ${res.status}`;
-      try { const j = JSON.parse(text); if (j?.error?.message) message = `${this.id}: ${j.error.message}`; } catch { /* not JSON */ }
       throw new ExportError('UPSTREAM_ERROR', message, { transient: ServiceHttp.transient(res.status), details: { service: this.id, status: res.status } });
     }
   }
@@ -129,6 +131,7 @@ export class ServiceHttp {
   /** A body that ended before its time, as the transient error it is (fetch reports a `TypeError`). @param {unknown} err @param {AbortSignal} signal */
   #broken(err, signal) {
     if (signal.aborted || err instanceof SyntaxError) return err;
+    if (err instanceof ResponseTooLargeError) return new ExportError('UPSTREAM_ERROR', `${this.id}: ${err.message}`);
     return new ExportError('UPSTREAM_ERROR', `${this.id} stopped answering: ${err instanceof Error ? err.message : String(err)}`, { transient: true });
   }
 
@@ -140,6 +143,6 @@ export class ServiceHttp {
    */
   async json(path, signal) {
     const res = await this.request('GET', path, { signal });
-    return /** @type {T} */ (await res.json().catch((err) => { throw this.#broken(err, signal); }));
+    return /** @type {T} */ (await ResponseBody.json(res, ServiceHttp.MAX_JSON).catch((err) => { throw this.#broken(err, signal); }));
   }
 }
