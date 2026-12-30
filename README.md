@@ -127,7 +127,7 @@ All configuration is environment variables; [.env.example](.env.example) documen
 | `SCHEDULES_MAX` | `100` | Most schedules kept (`429 QUOTA_EXCEEDED` beyond) |
 | `DB_PATH`, `DB_BACKUP_DIR` | `./data/export.db` | SQLite file; pre-migration snapshot directory |
 | `BODY_LIMIT`, `RATE_LIMIT_MAX` | `65536`, `600` | Request body, requests per key per minute |
-| `TRUST_PROXY_HOPS` | `0` | Reverse proxies in front of this service that append to `X-Forwarded-For`; behind atc-gateway `1` plus the gateway's own `TRUST_PROXY_HOPS`. The former `TRUST_PROXY` is refused at startup |
+| `TRUSTED_PROXIES` | empty | Reverse proxies whose `X-Forwarded-*` headers count: addresses and CIDR ranges, comma separated, no host names. The client is the first unlisted address in `X-Forwarded-For`, from the right; any other peer's forwarding headers are ignored. Behind atc-gateway the address it connects from (`127.0.0.1,::1` on one host), never a range clients connect from. An unusable entry, or a leftover `TRUST_PROXY` or `TRUST_PROXY_HOPS`, stops the start |
 | `TLS_CERT_PATH`, `TLS_KEY_PATH`, `LOG_LEVEL` | | As in every service |
 | `AUDIT_URL`, `AUDIT_API_KEY` | empty | Forward audit events (both or neither) |
 | `AUDIT_DRAIN_MS` | `5000` | Shutdown budget for delivering the audit backlog (`30s` and the other duration forms are accepted). The force-exit budget is `DRAIN_MS` + 5 000 + `AUDIT_DRAIN_MS` + 5 000 (25 000 ms by default); PM2 `kill_timeout` (30 000) must exceed it, see [docs/READINESS.md](docs/READINESS.md) |

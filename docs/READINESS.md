@@ -114,11 +114,16 @@ recovered as interrupted.
 `export_worker_in_flight`, `export_process_uptime_seconds` (process-local).
 
 ## Logging
+
+Request lines name the route (`req.url` is its pattern, with generated ids filled in), never the URL: no query string,
+address, search term or token. Error texts lose credentials, path and query of URLs, e-mail addresses and quoted JSON
+input (service-core `LogFields`).
+
 Fastify request logs with request id and trace context, `authorization` redacted; worker logs under
 `component: worker` with job id, attempt and error code. Exported data is never logged.
 
 ## Tracing
-`X-Request-Id` accepted or generated; `traceparent` continued when `TRUST_PROXY_HOPS` is above 0. Worker calls
+`X-Request-Id` accepted or generated; `traceparent` continued from one of the `TRUSTED_PROXIES`. Worker calls
 to sources and media start their own requests (no inbound trace to continue).
 
 ## Security model
