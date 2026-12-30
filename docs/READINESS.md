@@ -118,7 +118,7 @@ Fastify request logs with request id and trace context, `authorization` redacted
 `component: worker` with job id, attempt and error code. Exported data is never logged.
 
 ## Tracing
-`X-Request-Id` accepted or generated; `traceparent` continued when `TRUST_PROXY=true`. Worker calls
+`X-Request-Id` accepted or generated; `traceparent` continued when `TRUST_PROXY_HOPS` is above 0. Worker calls
 to sources and media start their own requests (no inbound trace to continue).
 
 ## Security model

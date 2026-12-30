@@ -112,7 +112,7 @@ All configuration is environment variables; [.env.example](.env.example) documen
 | `EXPORT_APP_NAME` | `atc-web` | Sender application in e-mails |
 | `COMPLETION_WEBHOOK_URL`, `COMPLETION_WEBHOOK_SECRET` | empty | Signed `export.completed` / `export.failed` POST to one receiver (both or neither; https, secret ≥ 32 characters) |
 | `COMPLETION_WEBHOOK_ALLOWED_HOSTS` | the URL's host | Hosts the receiver may be on (exact or parent domain) |
-| `COMPLETION_WEBHOOK_ALLOW_PRIVATE` | `false` | Allow a receiver on a private or loopback address |
+| `COMPLETION_WEBHOOK_ALLOW_PRIVATE` | `false` | Allow a receiver on a private or loopback address; link-local and cloud metadata addresses are refused in every case |
 | `WEBHOOK_OUT_URL`, `WEBHOOK_OUT_API_KEY` | empty | Publish the same events through atc-webhook-out (both or neither; a `publish`-role key there) |
 | `WORKER_CONCURRENCY`, `POLL_MS` | `2`, `1000` | Parallel exports, queue polling |
 | `LEASE_MS`, `HEARTBEAT_MS`, `DRAIN_MS` | `15000`, `5000`, `10000` | Lease, heartbeat (≤ half the lease), shutdown hand-back window (≤ 25 s). After a crash, another process takes over running jobs and the schedule tick within `LEASE_MS` |
@@ -126,7 +126,8 @@ All configuration is environment variables; [.env.example](.env.example) documen
 | `SCHEDULES_MAX` | `100` | Most schedules kept (`429 QUOTA_EXCEEDED` beyond) |
 | `DB_PATH`, `DB_BACKUP_DIR` | `./data/export.db` | SQLite file; pre-migration snapshot directory |
 | `BODY_LIMIT`, `RATE_LIMIT_MAX` | `65536`, `600` | Request body, requests per key per minute |
-| `TRUST_PROXY`, `TLS_CERT_PATH`, `TLS_KEY_PATH`, `LOG_LEVEL` | | As in every service |
+| `TRUST_PROXY_HOPS` | `0` | Reverse proxies in front of this service that append to `X-Forwarded-For`; behind atc-gateway `1` plus the gateway's own `TRUST_PROXY_HOPS`. The former `TRUST_PROXY` is refused at startup |
+| `TLS_CERT_PATH`, `TLS_KEY_PATH`, `LOG_LEVEL` | | As in every service |
 | `AUDIT_URL`, `AUDIT_API_KEY` | empty | Forward audit events (both or neither) |
 | `AUDIT_DRAIN_MS` | `5000` | Shutdown budget for delivering the audit backlog (`30s` and the other duration forms are accepted). The force-exit budget is `DRAIN_MS` + 5 000 + `AUDIT_DRAIN_MS` + 5 000 (25 000 ms by default); PM2 `kill_timeout` (30 000) must exceed it, see [docs/READINESS.md](docs/READINESS.md) |
 
