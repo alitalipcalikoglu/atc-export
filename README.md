@@ -105,7 +105,8 @@ All configuration is environment variables; [.env.example](.env.example) documen
 |---|---|---|
 | `PORT`, `HOST` | `3014`, `0.0.0.0` | Listen address |
 | `EXPORT_API_KEYS` | required | `id:secret[:role]`; the platform roles `read`, `write`, `readwrite` (default), `admin` (does everything `readwrite` does and may export personal-data sources). A key without the role gets `403 FORBIDDEN` before the body is validated |
-| `ACTOR_KEYS` | empty | Key ids (the console) that may name the acting person in an `X-Actor` header; records show that name instead of the key id. Ignored for every other key |
+| `ACTOR_KEYS` | empty | Key ids (the console) that act for people: every write must name the person in `X-Actor` and prove it in `X-Actor-Signature`, else `400 ACTOR_REQUIRED` or `403 ACTOR_SIGNATURE_INVALID`; records show that person instead of the key id. Both headers are ignored for every other key |
+| `ACTOR_SIGNING_KEY` | empty | Secret (≥ 32 characters) shared with the console, which signs `X-Actor` with it. Set together with `ACTOR_KEYS`, both or neither; not an API key, and a different one per service |
 | `MEDIA_URL`, `MEDIA_API_KEY` | required | Destination media service and its key |
 | `SOURCE_<AUDIT\|AUTH\|SHORTLINK\|FLAGS\|MEDIA\|CONTENT\|PAYMENTS\|STATUS\|QUEUE\|SCHEDULER\|WEBHOOK_OUT>_URL` / `_API_KEY` | empty | Source services (both or neither each), read keys |
 | `NOTIFY_URL`, `NOTIFY_API_KEY` | empty | Completion e-mails (both or neither) |
@@ -184,7 +185,7 @@ Each webhook attempt is bounded by `UPSTREAM_TIMEOUT_MS` from the address lookup
 
 ## Audit events
 
-With `AUDIT_URL` and `AUDIT_API_KEY` set, every completed write request and every download URL request is forwarded to the audit service as one event (`success`, or `denied` on 403) with the calling key as actor (or, for an `ACTOR_KEYS` key sending `X-Actor`, that admin as actor and the key in `meta.via`) and `{ type: "export", id }` as target: `atc-export.export.create` (meta: source, format, filters, whether an e-mail was requested), `atc-export.export.cancel`, `atc-export.export.retry`, `atc-export.export.download`, `atc-export.export.delete`, and for schedules (target `{ type: "schedule", id }`) `atc-export.schedule.create`, `atc-export.schedule.update` (meta: source, format, cron, enabled, filters, whether an e-mail was requested), `atc-export.schedule.delete`, plus one `atc-export.schedule.run` per firing (actor `{ type: "service", id: "atc-export" }`, `success` with the job id, `failure` when skipped or not created). Exported data and e-mail addresses never appear in events. Details: [examples/audit-events.md](examples/audit-events.md).
+With `AUDIT_URL` and `AUDIT_API_KEY` set, every completed write request and every download URL request is forwarded to the audit service as one event (`success`, or `denied` on 403) with the calling key as actor (or, for a key in `ACTOR_KEYS`, the proven person as actor and the key in `meta.via`) and `{ type: "export", id }` as target: `atc-export.export.create` (meta: source, format, filters, whether an e-mail was requested), `atc-export.export.cancel`, `atc-export.export.retry`, `atc-export.export.download`, `atc-export.export.delete`, and for schedules (target `{ type: "schedule", id }`) `atc-export.schedule.create`, `atc-export.schedule.update` (meta: source, format, cron, enabled, filters, whether an e-mail was requested), `atc-export.schedule.delete`, plus one `atc-export.schedule.run` per firing (actor `{ type: "service", id: "atc-export" }`, `success` with the job id, `failure` when skipped or not created). Exported data and e-mail addresses never appear in events. Details: [examples/audit-events.md](examples/audit-events.md).
 
 ## Scaling model
 

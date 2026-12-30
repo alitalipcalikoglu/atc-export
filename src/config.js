@@ -1,5 +1,5 @@
 import { ApiKeyAuth as CoreApiKeyAuth } from '@atc-web/atc-service-core/auth';
-import { ConfigError, EnvReader, parseApiKeys, parseAudit, parseTrustProxyHops } from '@atc-web/atc-service-core/config';
+import { ConfigError, EnvReader, parseActors, parseApiKeys, parseAudit, parseTrustProxyHops } from '@atc-web/atc-service-core/config';
 
 /** @typedef {import('./types.js').ApiKey} ApiKey */
 /** @typedef {import('./types.js').KeyRole} KeyRole */
@@ -26,7 +26,7 @@ export class Config {
     this.dbPath = v.dbPath;
     this.dbBackupDir = v.dbBackupDir;
     this.apiKeys = v.apiKeys;
-    this.actorKeys = v.actorKeys;
+    this.actors = v.actors;
     this.rateLimitMax = v.rateLimitMax;
     this.media = v.media;
     this.notify = v.notify;
@@ -87,7 +87,7 @@ export class Config {
       dbPath: r.optional('DB_PATH') || './data/export.db',
       dbBackupDir: r.optional('DB_BACKUP_DIR') || undefined,
       apiKeys,
-      actorKeys: Config.#actorKeys(r, apiKeys),
+      actors: parseActors(r, apiKeys),
       rateLimitMax: r.integer('RATE_LIMIT_MAX', 600, { min: 1 }),
       media: /** @type {Upstream} */ (media),
       notify: Config.#upstream(r, 'NOTIFY', false),
@@ -165,16 +165,6 @@ export class Config {
     const allowedHosts = listed.length ? listed : [host];
     if (!allowedHosts.some((h) => host === h || host.endsWith(`.${h}`))) throw new ConfigError(`COMPLETION_WEBHOOK_URL host "${host}" is not in COMPLETION_WEBHOOK_ALLOWED_HOSTS`);
     return { url: parsed.href, secret, allowedHosts, allowPrivate, allowHttp: parsed.protocol === 'http:' };
-  }
-
-  /**
-   * `ACTOR_KEYS`: ids of keys allowed to name the acting person in `X-Actor` (the console).
-   * @param {EnvReader} r @param {ApiKey[]} apiKeys
-   */
-  static #actorKeys(r, apiKeys) {
-    const ids = r.optional('ACTOR_KEYS').split(',').map((s) => s.trim()).filter(Boolean);
-    for (const id of ids) if (!apiKeys.some((k) => k.id === id)) throw new ConfigError(`ACTOR_KEYS names "${id}", which is not a key id in the API keys`);
-    return ids;
   }
 
   /**

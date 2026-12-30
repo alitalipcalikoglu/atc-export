@@ -474,7 +474,7 @@ components:
     ApiKeyAuth:
       type: http
       scheme: bearer
-      description: "`Authorization: Bearer <secret>`. Keys are `id:secret[:role]` in `EXPORT_API_KEYS`; role `read`, `write` or `readwrite` (default)."
+      description: "`Authorization: Bearer <secret>`. Keys are `id:secret[:role]` in `EXPORT_API_KEYS`; role `read`, `write` or `readwrite` (default). A key listed in `ACTOR_KEYS` acts for people: every request of it other than GET must name the person in `X-Actor` and prove it in `X-Actor-Signature` (`t=<ms>[,r=<role>],v1=<hex>`, HMAC-SHA256 under `ACTOR_SIGNING_KEY`, five minutes), else `400 ACTOR_REQUIRED` or `403 ACTOR_SIGNATURE_INVALID`."
   parameters:
     IdempotencyKeyHeader:
       name: Idempotency-Key
@@ -494,7 +494,7 @@ components:
       schema: { $ref: "#/components/schemas/ExportId" }
   responses:
     BadRequest:
-      description: "`VALIDATION_FAILED`, `UNKNOWN_SOURCE`, `INVALID_FILTER`, `INVALID_OPTIONS`, `INVALID_COLUMNS`, `INVALID_CRON`, `INVALID_TIMEZONE`, `NOTIFY_DISABLED` or `INVALID_CURSOR`."
+      description: "`ACTOR_REQUIRED` (a key in `ACTOR_KEYS` did not name and sign the person), `VALIDATION_FAILED`, `UNKNOWN_SOURCE`, `INVALID_FILTER`, `INVALID_OPTIONS`, `INVALID_COLUMNS`, `INVALID_CRON`, `INVALID_TIMEZONE`, `NOTIFY_DISABLED` or `INVALID_CURSOR`."
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorEnvelope" }
@@ -506,7 +506,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorEnvelope" }
     Forbidden:
-      description: The key's role does not permit this operation (`FORBIDDEN`).
+      description: The key's role does not permit this operation (`FORBIDDEN`), or a write by a key in `ACTOR_KEYS` carries a signature that does not verify (`ACTOR_SIGNATURE_INVALID`).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorEnvelope" }

@@ -2,11 +2,11 @@ import { readFileSync } from 'node:fs';
 import rateLimit from '@fastify/rate-limit';
 import Fastify from 'fastify';
 import { AuditMetrics } from '@atc-web/atc-service-core/audit';
+import { Actor } from '@atc-web/atc-service-core/actor';
 import { AuditClient } from '@atc-web/atc-service-core/audit';
 import { createErrorHandler, registerInfo, registerOpenApi, registerProbes, registerRequestContext, requestOptions } from '@atc-web/atc-service-core/fastify';
 import { Idempotency } from '@atc-web/atc-service-core/idempotency';
 import { ExportError } from '../domain/errors.js';
-import { Actor } from './actor.js';
 import { ApiKeyAuth } from './api-key-auth.js';
 import { Paging } from './paging.js';
 import { Schemas } from './schemas.js';
@@ -47,6 +47,7 @@ export class ExportApi {
     this.version = version;
     this.logger = logger;
     this.auth = new ApiKeyAuth(config.apiKeys);
+    this.actor = new Actor({ service: 'atc-export', actors: config.actors });
   }
 
   /** @returns {Promise<FastifyInstance>} */
@@ -61,7 +62,7 @@ export class ExportApi {
     registerRequestContext(app, { trustProxyHops: config.trustProxyHops });
     app.decorateRequest('apiKey', /** @type {any} */ (null));
     app.setErrorHandler(createErrorHandler(ExportError));
-    app.addHook('onSend', new Actor(config.actorKeys).auditHook(this.audit));
+    app.addHook('onSend', this.actor.auditHook(this.audit));
     app.setNotFoundHandler((_request, reply) => {
       reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'route not found' } });
     });
@@ -87,6 +88,7 @@ export class ExportApi {
   /** @param {FastifyInstance} api */
   async #registerV1(api) {
     api.addHook('onRequest', this.auth.hook);
+    api.addHook('onRequest', this.actor.hook);
     await api.register(rateLimit, {
       max: this.config.rateLimitMax,
       timeWindow: '1 minute',
@@ -94,7 +96,6 @@ export class ExportApi {
       errorResponseBuilder: (_request, context) => Object.assign(new Error(`rate limit exceeded, retry in ${context.after}`), { statusCode: 429, code: 'RATE_LIMITED' }),
     });
     const s = this.service;
-    const who = new Actor(this.config.actorKeys);
     const days = this.config.limits.retentionDays;
     const read = { preValidation: ApiKeyAuth.require('read') };
     const write = { preValidation: ApiKeyAuth.require('write') };
@@ -105,7 +106,7 @@ export class ExportApi {
     api.get('/sources', read, async () => ({ items: this.sources.list(), nextCursor: null }));
 
     api.post('/exports', { config: { idempotent: true, audit: AuditClient.route('atc-export.export.create', (_r, b) => ({ type: 'export', id: b.export.id }), (_r, b) => ({ source: b.export.source, format: b.export.format, filters: b.export.filters, notify: Boolean(b.export.notifyEmail) })) }, ...write, schema: { body: Schemas.create } }, async (request, reply) => {
-      const j = s.create(/** @type {any} */ (request.body), who.of(request), request.apiKey.role);
+      const j = s.create(/** @type {any} */ (request.body), this.actor.of(request), request.apiKey.role);
       reply.header('location', `/v1/exports/${j.id}`);
       return reply.code(202).send(view(j));
     });
@@ -138,7 +139,7 @@ export class ExportApi {
     const smeta = (/** @type {FastifyRequest} */ _r, /** @type {any} */ b) => (b?.schedule ? { source: b.schedule.source, format: b.schedule.format, cron: b.schedule.cron, timezone: b.schedule.timezone, catchUp: b.schedule.catchUp, enabled: b.schedule.enabled, filters: b.schedule.filters, notify: Boolean(b.schedule.notifyEmail) } : undefined);
 
     api.post('/schedules', { config: { idempotent: true, audit: AuditClient.route('atc-export.schedule.create', (_r, b) => ({ type: 'schedule', id: b.schedule.id }), smeta) }, ...write, schema: { body: Schemas.scheduleCreate } }, async (request, reply) => {
-      const x = sch.create(/** @type {any} */ (request.body), who.of(request), request.apiKey.role);
+      const x = sch.create(/** @type {any} */ (request.body), this.actor.of(request), request.apiKey.role);
       reply.header('location', `/v1/schedules/${x.id}`);
       return reply.code(201).send(sview(x));
     });

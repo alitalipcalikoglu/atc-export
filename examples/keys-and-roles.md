@@ -17,14 +17,24 @@ A `read` key can fetch download URLs, so it can read every exported row: treat i
 
 ## Acting person (`X-Actor`)
 
-A key listed in `ACTOR_KEYS` may say who is behind a call:
+A key listed in `ACTOR_KEYS` acts for people. Every request of it other than a read must say for whom, and prove it with the secret it shares with this service:
 
 ```
 ACTOR_KEYS=atc-console
+ACTOR_SIGNING_KEY=<64 hex>
 ```
 
 ```bash
-curl -s -H "Authorization: Bearer $CONSOLE_KEY" -H "X-Actor: ayse.k" ...
+T=$(($(date +%s) * 1000))
+SIG=$(printf 'atc-actor\natc-export\nayse.k\natc-console\n%s\nadmin' "$T" | openssl dgst -sha256 -hmac "$ACTOR_SIGNING_KEY" -r | cut -d' ' -f1)
+curl -s -X POST -H "Authorization: Bearer $CONSOLE_KEY" -H "X-Actor: ayse.k" -H "X-Actor-Signature: t=$T,r=admin,v1=$SIG" ...
 ```
 
-Records created by that call carry `ayse.k` (in `createdBy`, `updatedBy`) instead of `atc-console`. The value must match `[A-Za-z0-9][A-Za-z0-9._@-]{0,63}`; anything else, and the header from any key not in the list, is ignored and the key id is recorded. Audit events keep the key as the actor. The console sends the signed-in admin's username.
+The signed lines are `atc-actor`, the service id, the person, the key id, the time in milliseconds and the person's role (an empty line without `r=`). A signature is good for five minutes, for this service only.
+
+| Status | Code | Meaning |
+|---|---|---|
+| 400 | `ACTOR_REQUIRED` | `X-Actor` or `X-Actor-Signature` is missing or malformed. The write is not recorded under the key instead. |
+| 403 | `ACTOR_SIGNATURE_INVALID` | Another person, key, service or secret was signed, or it is older than five minutes. |
+
+Records created by that call carry `ayse.k` (in `createdBy`, `updatedBy`) instead of `atc-console`, and so do audit events, with the key in `meta.via`. The name must match `[A-Za-z0-9][A-Za-z0-9._@-]{0,63}`. For any key not in the list both headers are ignored. The console sends the signed-in admin's username.

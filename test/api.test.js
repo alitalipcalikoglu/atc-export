@@ -2,7 +2,7 @@ import { AuditClient } from '@atc-web/atc-service-core/audit';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
-import { READ_KEY, RW_KEY, UP_KEY, WRITE_KEY, bearer, buildApp, fakeUpstream } from './helpers.js';
+import { ACTORS, READ_KEY, RW_KEY, UP_KEY, WRITE_KEY, as, bearer, buildApp, fakeUpstream } from './helpers.js';
 
 const json = (/** @type {import('light-my-request').Response} */ r) => JSON.parse(r.body);
 const PACKAGE_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -95,15 +95,32 @@ test('API: rate limit per key', async (t) => {
 
 test('API: X-Actor names the creator only for ACTOR_KEYS keys', async (t) => {
   const audit = new AuditClient({ target: { url: 'http://audit.test', apiKey: 'a'.repeat(40) }, logger: { warn() {}, error() {} }, fetch: async () => new Response('{}', { status: 200 }) });
-  const { app } = await buildApp(up.url, { ACTOR_KEYS: 'console' }, { audit });
+  const { app } = await buildApp(up.url, { ...ACTORS }, { audit });
   t.after(() => app.close());
-  let res = await app.inject({ method: 'POST', url: '/v1/exports', headers: { ...bearer(RW_KEY), 'x-actor': 'ayse.k' }, payload: { source: 'atc-auth', format: 'csv' } });
+  let res = await app.inject({ method: 'POST', url: '/v1/exports', headers: { ...bearer(RW_KEY), ...as('ayse.k') }, payload: { source: 'atc-auth', format: 'csv' } });
   assert.equal(json(res).export.createdBy, 'ayse.k');
-  res = await app.inject({ method: 'POST', url: '/v1/exports', headers: { ...bearer(WRITE_KEY), 'x-actor': 'ayse.k' }, payload: { source: 'atc-auth', format: 'csv' } });
+  res = await app.inject({ method: 'POST', url: '/v1/exports', headers: { ...bearer(WRITE_KEY), ...as('ayse.k') }, payload: { source: 'atc-auth', format: 'csv' } });
   assert.equal(json(res).export.createdBy, 'ops');
   const [named, plain] = audit.buffer;
   assert.deepEqual([named.actor, /** @type {any} */ (named.meta)?.via], [{ type: 'admin', id: 'ayse.k' }, 'console'], 'audit names the admin, the key stays in meta.via');
   assert.deepEqual([plain.actor?.type, /** @type {any} */ (plain.meta)?.via], ['apikey', undefined]);
+  // Nothing is written, and nothing answered from a stored Idempotency-Key, without proof of who is asking.
+  const write = (/** @type {Record<string, string>} */ headers) => app.inject({ method: 'POST', url: '/v1/exports', headers: { ...bearer(RW_KEY), 'idempotency-key': 'actor-test-1', ...headers }, payload: { source: 'atc-auth', format: 'csv' } });
+  assert.equal((await write(as('ayse.k'))).statusCode, 202);
+  /** @type {[Record<string, string>, number, string][]} */
+  const refused = [
+    [{}, 400, 'ACTOR_REQUIRED'],
+    [{ 'x-actor': 'ayse.k' }, 400, 'ACTOR_REQUIRED'],
+    [{ ...as('ayse.k'), 'x-actor': 'mehmet' }, 403, 'ACTOR_SIGNATURE_INVALID'],
+    [as('ayse.k', { keyId: 'other' }), 403, 'ACTOR_SIGNATURE_INVALID'],
+    [as('ayse.k', { audience: 'atc-other' }), 403, 'ACTOR_SIGNATURE_INVALID'],
+    [as('ayse.k', { at: Date.now() - 301_000 }), 403, 'ACTOR_SIGNATURE_INVALID'],
+  ];
+  for (const [headers, status, code] of refused) {
+    const r = await write(headers);
+    assert.deepEqual([r.statusCode, r.json().error.code], [status, code], JSON.stringify(headers));
+  }
+  await assert.rejects(buildApp(up.url, { ACTOR_KEYS: 'console' }), /ACTOR_KEYS and ACTOR_SIGNING_KEY must be set together/);
 });
 
 test('API: personal-data sources (notify recipients, suppressions) need an admin export key', async (t) => {

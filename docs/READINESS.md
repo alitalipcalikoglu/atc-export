@@ -128,6 +128,9 @@ through signed URLs valid `DOWNLOAD_TTL_SEC`. CSV cells are injection-guarded (c
 removed, then `=`, `+`, `-`, `@`, `|` after optional whitespace, or a leading tab/CR, get a `'` prefix).
 Filters are validated per source and passed as query parameters only (no path injection; content's
 namespace is pattern-checked and encoded). The service's source keys should be read-only there.
+Actor identity: a key in `ACTOR_KEYS` (the console) must prove the person behind every write with a signature
+under `ACTOR_SIGNING_KEY` over service id, person, key id, time and role (service-core `Actor`, checked before
+validation and idempotent replay); a leaked console key alone cannot write, nor name anyone.
 
 ## Scaling model
 **B — single-node stateful.** One process per SQLite file is what PM2 ships (`instances: 1`); the
