@@ -53,7 +53,8 @@ export class CompletionEvents {
   static event(job) {
     if (job.status !== 'succeeded' && job.status !== 'failed') return null;
     return {
-      id: `atc-export:${job.id}:${job.status}:${job.attempts}`,
+      // The finish it reports, not the attempt: a manual retry starts counting attempts from 1 again.
+      id: `atc-export:${job.id}:${job.status}:${job.finished_at}`,
       type: CompletionEvents.TYPES[job.status],
       data: {
         id: job.id, status: job.status, source: job.source, format: job.format,

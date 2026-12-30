@@ -45,11 +45,11 @@ test('events: a succeeded export posts a v2-signed export.completed to the webho
   assert.equal(Signer.verify([SECRET], hook.body, sig, { scope: { method: 'POST', path: '/other' } }), false);
   const body = JSON.parse(hook.body);
   assert.equal(body.type, 'export.completed');
-  assert.equal(body.id, `atc-export:${j.id}:succeeded:1`);
+  assert.equal(body.id, `atc-export:${j.id}:succeeded:${done.finished_at}`);
   assert.deepEqual([body.data.id, body.data.status, body.data.rows, body.data.bytes, body.data.error], [j.id, 'succeeded', 7, done.bytes, null]);
   assert.equal(hook.headers['x-export-event'], 'export.completed');
   assert.equal(JSON.stringify(body).includes('@example.com'), false, 'no exported data in the event');
-  assert.deepEqual(up.state.published.map((p) => [p.type, p.data.id, p.idempotencyKey]), [['export.completed', j.id, `atc-export:${j.id}:succeeded:1`]]);
+  assert.deepEqual(up.state.published.map((p) => [p.type, p.data.id, p.idempotencyKey]), [['export.completed', j.id, `atc-export:${j.id}:succeeded:${done.finished_at}`]]);
   assert.equal(worker.counters.event_sent, 1);
 });
 
@@ -73,6 +73,27 @@ test('events: a failed export sends export.failed; a failing receiver never chan
   const r = /** @type {any} */ (jobs.get(k.id));
   assert.deepEqual([r.status, r.event_status], ['succeeded', 'failed']);
   assert.equal(up.state.hooks.length, 3, 'REQUEST_RETRIES=2: three attempts on a 503');
+});
+
+test('regression: an export that fails again after a retry is announced again, under its own event id', async () => {
+  const { service, worker, jobs } = testSystem(up.url, { ...hookEnv(), WEBHOOK_OUT_URL: up.url, WEBHOOK_OUT_API_KEY: UP_KEY });
+  let t = 1_800_000_000_000;
+  worker.now = () => t;
+  up.state.hooks = []; up.state.published = [];
+  up.state.usersStatus = 403;
+  try {
+    const j = service.create({ source: 'atc-auth', format: 'csv' }, 'console');
+    await worker.tick();
+    t += 5_000;
+    service.retry(j.id);
+    await worker.tick();
+    assert.equal(jobs.get(j.id)?.status, 'failed');
+    const ids = up.state.hooks.map((h) => JSON.parse(h.body).id);
+    assert.equal(new Set(ids).size, 2, 'webhook-out and the receiver would drop a repeated id as a duplicate');
+    assert.deepEqual(up.state.published.map((p) => p.idempotencyKey), ids);
+  } finally {
+    up.state.usersStatus = 0;
+  }
 });
 
 test('events: private receivers need COMPLETION_WEBHOOK_ALLOW_PRIVATE; a job failed by an expired lease is announced once', async () => {

@@ -18,10 +18,10 @@ POST /hooks/exports?tenant=acme HTTP/1.1
 Content-Type: application/json
 User-Agent: atc-export
 X-Export-Event: export.completed
-X-Export-Delivery: atc-export:exp_mx3k2a9b1f0e9d8c7b6a5f4e3d:succeeded:1
+X-Export-Delivery: atc-export:exp_mx3k2a9b1f0e9d8c7b6a5f4e3d:succeeded:1797156000000
 X-Export-Signature: t=1797840000,v2=5c1f…
 
-{"id":"atc-export:exp_mx3k…:succeeded:1","type":"export.completed","createdAt":"2026-12-13T10:00:00.000Z",
+{"id":"atc-export:exp_mx3k…:succeeded:1797156000000","type":"export.completed","createdAt":"2026-12-13T10:00:00.000Z",
  "data":{"id":"exp_mx3k…","status":"succeeded","source":"atc-auth","format":"csv","rows":1520,"bytes":183044,
          "file":"auth-export-2026-12-13-exp_mx3k….csv","error":null,"finishedAt":"2026-12-13T10:00:00.000Z"}}
 ```
@@ -66,6 +66,6 @@ Each event is published as `POST /v1/events { "type": "export.completed", "data"
 
 - Delivery is best effort: a receiver that is down for longer than the retries misses the event. Reconcile with `GET /v1/exports?status=succeeded` if you must not miss one.
 - Each attempt to the webhook has `UPSTREAM_TIMEOUT_MS` for the address lookup, the connect and the answer together; a DNS resolver that does not answer in time fails the attempt as a timeout (retried like any timeout) and the body is never sent.
-- `X-Export-Delivery` is stable for one job attempt: a receiver should treat a repeat as a duplicate.
+- `X-Export-Delivery` is stable for one finish of a job: a receiver should treat a repeat as a duplicate. A job that is retried by hand and ends again sends a new id.
 - Redirects are not followed, and a receiver host outside `COMPLETION_WEBHOOK_ALLOWED_HOSTS` or on a private address (without `COMPLETION_WEBHOOK_ALLOW_PRIVATE=true`) is refused before any connection; the job then shows `completionEvent: "failed"`.
 - The event carries no download URL; call `GET /v1/exports/:id/download` with a read key.
