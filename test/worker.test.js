@@ -292,3 +292,21 @@ test('multi-process: two workers on one database and spool directory run every j
   assert.equal(body.split('\r\n').length, 9, 'header + 7 rows: the stale run added nothing');
   assert.deepEqual(readdirSync(sys.config.worker.spoolDir), [], 'no spool file is left behind');
 });
+
+test('deleting an export while media is down: the file is removed by a later maintenance, also after a restart', async () => {
+  const { service, worker, jobs, media } = testSystem(up.url);
+  const j = service.create({ source: 'atc-auth', format: 'csv' }, 'x');
+  await worker.prepare();
+  await worker.tick();
+  const fileId = String(service.get(j.id).file_id);
+  assert.ok(up.state.files.has(fileId));
+  const remove = media.delete;
+  media.delete = async () => { throw new Error('media is down'); };
+  await service.delete(j.id);
+  assert.throws(() => service.get(j.id), /does not exist/);
+  await worker.purge();
+  assert.equal(jobs.owedFileCount(), 1, 'still noted');
+  media.delete = remove;
+  await worker.purge();
+  assert.deepEqual([up.state.files.has(fileId), jobs.owedFileCount()], [false, 0]);
+});

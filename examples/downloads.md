@@ -16,11 +16,10 @@ The file is a **private** atc-media file; the URL is signed by media and valid f
 ecurl -X DELETE $EXPORT/v1/exports/exp_mv7nhnir3b3cab534a3d9f1e     # 204
 ```
 
-The job row goes first (a running job must be cancelled before; `409 INVALID_STATE` otherwise), then the media file; a file whose removal fails is logged, never left as a dangling job. The file in atc-media is named `<source>-export-<date>-<job id>.<format>`, unique per job.
-
-The media file is deleted first, then the job. A running job must be cancelled first (`409 INVALID_STATE`). When media cannot be reached the delete fails with `502 MEDIA_ERROR` and the job stays, so no file is ever orphaned silently.
+The job goes first (a running one must be cancelled before; `409 INVALID_STATE` otherwise), then the media file. When media cannot be reached the answer is `204` all the same: the file stays noted and the hourly maintenance removes it as soon as media answers. `export_file_deletions_pending` on `/metrics` counts the files still waiting. The file in atc-media is named `<source>-export-<date>-<job id>.<format>`, unique per job.
 
 ## Pitfalls
 
+- `403 FORBIDDEN`: the export holds personal data (sources marked `personal`), or its source is no longer configured; use an `admin` key.
 - `409 NO_FILE`: the job did not succeed, or it was an NDJSON export with no rows.
 - The URL works for anyone who has it until it expires. Do not paste it into tickets; share the job id instead.

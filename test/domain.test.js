@@ -5,7 +5,7 @@ import { Encoder } from '../src/domain/encoder.js';
 import { JobStore } from '../src/store/job-store.js';
 import { ExportError } from '../src/domain/errors.js';
 import { ServiceHttp } from '../src/net/service-http.js';
-import { fakeUpstream, testSystem } from './helpers.js';
+import { UP_KEY, fakeUpstream, testSystem } from './helpers.js';
 
 /** @param {string} code */
 const fails = (code) => (/** @type {unknown} */ e) => e instanceof ExportError && e.code === code;
@@ -209,4 +209,12 @@ test('migrations: a v1.39 database (schema 3) upgrades to the current schema wit
   } finally {
     db.close();
   }
+});
+
+test('filters accept what the source services use: subscription ids, notify and payment states', () => {
+  const { sources } = testSystem(up.url, { SOURCE_NOTIFY_URL: up.url, SOURCE_NOTIFY_API_KEY: UP_KEY, SOURCE_WEBHOOK_OUT_URL: up.url, SOURCE_WEBHOOK_OUT_API_KEY: UP_KEY, SOURCE_PAYMENTS_URL: up.url, SOURCE_PAYMENTS_API_KEY: UP_KEY });
+  const subscription = Ids.create('sub');
+  assert.deepEqual(sources.get('atc-webhook-out').validate({ subscription }), { subscription });
+  for (const status of ['scheduled', 'queued', 'processing', 'sent', 'failed', 'cancelled']) sources.get('atc-notify').validate({ status });
+  for (const status of ['pending', 'processing', 'requires_capture', 'succeeded', 'canceled', 'partially_refunded', 'refunded']) sources.get('atc-payments').validate({ status });
 });

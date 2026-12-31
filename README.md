@@ -77,7 +77,7 @@ All `/v1/*` routes and `/metrics` need `Authorization: Bearer <secret>`. Full co
 | GET | `/v1/exports/:id` | read | Job with progress (`rows`, `bytes`), timestamps, error, notification state, `expiresAt` |
 | POST | `/v1/exports/:id/cancel` | write | Queued: cancelled at once; running: stops at the next heartbeat |
 | POST | `/v1/exports/:id/retry` | write | Failed or cancelled only; starts over |
-| GET | `/v1/exports/:id/download` | read | `{ url, expiresAt }` signed media URL, `DOWNLOAD_TTL_SEC` |
+| GET | `/v1/exports/:id/download` | read (personal data: admin) | `{ url, expiresAt }` signed media URL, `DOWNLOAD_TTL_SEC` |
 | DELETE | `/v1/exports/:id` | write | Deletes the job, then its media file (a file that cannot be removed then is logged, never a dangling job); not while running |
 | GET | `/v1/stats` | read | Queued, running, last 24 h (succeeded, failed, cancelled, rows, bytes), stored bytes, per source, schedules |
 | POST | `/v1/schedules` | write | `{ name?, cron, timezone, catchUp, enabled?, source, format, filters?, columns?, compress?, csv?, notifyEmail? }` → `201` schedule (personal-data sources need `admin`) |
@@ -137,7 +137,7 @@ Invalid configuration stops the process at start with a readable message.
 ## Security notes
 
 - Export files are private media files; the only way in is a signed URL valid `DOWNLOAD_TTL_SEC`. Every URL request is an audit event.
-- A `read` key can fetch download URLs and therefore read every exported row. Give it only to callers allowed to see the source data.
+- A `read` key can fetch download URLs and therefore read every exported row, except those of personal-data sources (`admin` only). Give it only to callers allowed to see the source data.
 - CSV cells: control characters (except tab, CR, LF) are removed, then string cells starting with `=`, `+`, `-`, `@`, `|` (also after leading whitespace) or a tab/CR get a `'` prefix so spreadsheets do not evaluate them. Numbers and booleans are written unchanged.
 - Filters are validated per source and sent as query parameters; content's namespace is pattern-checked and URL-encoded.
 - The service's source keys should be read-only keys on those services. Completion e-mails never contain the download URL.

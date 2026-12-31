@@ -1,3 +1,4 @@
+import { Ids } from '@atc-web/atc-service-core/ids';
 import { ExportError } from '../domain/errors.js';
 import { Source } from './source.js';
 
@@ -194,7 +195,7 @@ export class PaymentsSource extends Source {
   get id() { return 'atc-payments'; }
   get label() { return 'Payments'; }
   /** @returns {Record<string, FilterSpec>} */
-  get filters() { return { status: { type: 'string', enum: ['pending', 'processing', 'succeeded', 'canceled', 'partially_refunded', 'refunded'], description: 'Payment status.' } }; }
+  get filters() { return { status: { type: 'string', enum: ['pending', 'processing', 'requires_capture', 'succeeded', 'canceled', 'partially_refunded', 'refunded'], description: 'Payment status.' } }; }
   get columns() { return ['id', 'status', 'amount', 'currency', 'amountRefunded', 'description', 'customerEmail', 'metadata', 'providerId', 'providerStatus', 'createdBy', 'createdAt', 'updatedAt']; }
   /** @param {Record<string, string>} f */
   listPath(f) { return `/v1/payments${Source.query({ status: f.status })}`; }
@@ -294,7 +295,7 @@ export class WebhookDeliveriesSource extends Source {
   get filters() {
     return {
       status: { type: 'string', enum: ['pending', 'running', 'retrying', 'succeeded', 'failed', 'cancelled'], description: 'Delivery status.' },
-      subscription: { type: 'string', pattern: '^sub_[0-9a-f]{16}$', description: 'Subscription id.' },
+      subscription: { type: 'string', pattern: Ids.pattern('sub'), description: 'Subscription id.' },
     };
   }
   get columns() { return ['id', 'eventId', 'subscriptionId', 'status', 'attempt', 'maxAttempts', 'nextAttemptAt', 'startedAt', 'finishedAt', 'durationMs', 'httpStatus', 'error', 'createdAt']; }
@@ -310,7 +311,7 @@ export class NotifyMessagesSource extends Source {
   get label() { return 'Notify messages'; }
   get personal() { return true; }
   /** @returns {Record<string, FilterSpec>} */
-  get filters() { return { status: { type: 'string', enum: ['queued', 'processing', 'sent', 'failed'], description: 'Delivery status.' } }; }
+  get filters() { return { status: { type: 'string', enum: ['scheduled', 'queued', 'processing', 'sent', 'failed', 'cancelled'], description: 'Delivery status.' } }; }
   get columns() { return ['id', 'keyId', 'channel', 'status', 'template', 'to', 'attempts', 'lastError', 'providerId', 'createdAt', 'sentAt']; }
   /** @param {Record<string, string>} f */
   listPath(f) { return `/v1/messages${Source.query({ status: f.status })}`; }

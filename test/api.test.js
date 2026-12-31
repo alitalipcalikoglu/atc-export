@@ -135,6 +135,12 @@ test('API: personal-data sources (notify recipients, suppressions) need an admin
   }
   assert.equal((await app.inject({ method: 'POST', url: '/v1/exports', headers: bearer(ADMIN_KEY), payload: { source: 'atc-notify-suppressions', format: 'csv' } })).statusCode, 202);
   assert.equal((await app.inject({ method: 'POST', url: '/v1/exports', headers: bearer(WRITE_KEY), payload: { source: 'atc-auth', format: 'csv' } })).statusCode, 202, 'other sources are unchanged');
+
+  const id = json(await app.inject({ method: 'POST', url: '/v1/exports', headers: bearer(ADMIN_KEY), payload: { source: 'atc-notify', format: 'csv' } })).export.id;
+  const call = async (/** @type {'GET'|'POST'} */ method, /** @type {string} */ what, /** @type {string} */ key) => { const r = await app.inject({ method, url: `/v1/exports/${id}/${what}`, headers: bearer(key) }); return json(r).error?.code ?? r.statusCode; };
+  assert.deepEqual([await call('GET', 'download', RW_KEY), await call('GET', 'download', ADMIN_KEY)], ['FORBIDDEN', 'NO_FILE'], 'what may not be exported may not be downloaded');
+  assert.equal(await call('POST', 'cancel', WRITE_KEY), 200);
+  assert.deepEqual([await call('POST', 'retry', WRITE_KEY), await call('POST', 'retry', ADMIN_KEY)], ['FORBIDDEN', 200]);
 });
 
 test('contract: csv options are stored and echoed; they need format csv; the role check runs before body validation', async (t) => {

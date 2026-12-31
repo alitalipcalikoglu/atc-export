@@ -138,5 +138,13 @@ export class Database extends CoreDatabase {
     ALTER TABLE schedules ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC';
     ALTER TABLE schedules ADD COLUMN catch_up TEXT NOT NULL DEFAULT 'none' CHECK (catch_up IN ('none', 'one', 'all'));
     `,
+    `
+    -- Media files of exports that are gone, until media has confirmed their removal.
+    CREATE TABLE file_deletions (
+      file_id    TEXT PRIMARY KEY,
+      job_id     TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    `,
   ];
 }

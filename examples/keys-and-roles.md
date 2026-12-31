@@ -7,13 +7,13 @@
 | `read` | sources, list, get, download URL, stats, metrics |
 | `write` | create, cancel, retry, delete |
 | `readwrite` (default) | both |
-| `admin` | both, plus exports of sources marked `personal` (notify recipients, the suppression list): data about people outside the platform, under data-protection rules |
+| `admin` | both, plus creating, retrying and downloading exports of sources marked `personal` (notify recipients, the suppression list): data about people outside the platform, under data-protection rules |
 
 ```
 EXPORT_API_KEYS=atc-console:<64 hex>,reporting:<64 hex>:read,nightly-job:<64 hex>:write
 ```
 
-A `read` key can fetch download URLs, so it can read every exported row: treat it like access to the source data itself. The service's own keys for the sources (`SOURCE_*_API_KEY`) should be `read` keys there.
+A `read` key can fetch download URLs, so it can read every exported row except those of `personal` sources, which only an `admin` key can download: treat it like access to the source data itself. The service's own keys for the sources (`SOURCE_*_API_KEY`) should be `read` keys there.
 
 ## Acting person (`X-Actor`)
 

@@ -335,7 +335,8 @@ export class Worker {
       const result = { rows: progress.rows, bytes: Number.isSafeInteger(file.size) && file.size > 0 ? file.size : progress.bytes, fileId: file.id, fileName: file.name };
       if (!this.#finish(job, token, () => this.jobs.succeed(job.id, token, result, this.now()), 'succeeded', progress)) {
         // Lease lost after the upload: the new owner will produce its own file, this one is an orphan.
-        await this.media.delete(file.id).catch((err) => this.log.warn({ err, fileId: file.id }, 'orphan export file not deleted'));
+        this.jobs.oweFile(file.id, job.id, this.now());
+        await this.#removeOwedFile(file.id);
         return;
       }
       await cleanup();
@@ -430,6 +431,7 @@ export class Worker {
         }
       }
       if (purged) this.log.info({ purged }, 'retention removed export jobs');
+      for (const f of this.jobs.owedFiles(500)) await this.#removeOwedFile(f.file_id);
       // Spool files of jobs that are no longer queued or running (deleted rows, crashes between steps).
       // Files of active jobs stay, whichever process runs them; a superseded run's file is removed by
       // the run that adopted it.
@@ -442,5 +444,15 @@ export class Worker {
       this.log.error({ err }, 'retention failed');
     }
     return purged;
+  }
+
+  /** Remove a file no job points at; when media cannot, it stays noted for the next maintenance. @param {string} fileId */
+  async #removeOwedFile(fileId) {
+    try {
+      await this.media.delete(fileId);
+      this.jobs.fileGone(fileId);
+    } catch (err) {
+      this.log.warn({ err, fileId }, 'file of a deleted export not removed from media yet');
+    }
   }
 }

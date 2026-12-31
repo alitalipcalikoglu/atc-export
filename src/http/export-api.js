@@ -122,9 +122,9 @@ export class ExportApi {
 
     api.post('/exports/:id/cancel', { config: { idempotent: true, audit: AuditClient.route('atc-export.export.cancel', target, (_r, b) => ({ status: b.export.status })) }, ...write, schema: { params: Schemas.idParams } }, async (request) => view(s.cancel(id(request))));
 
-    api.post('/exports/:id/retry', { config: { idempotent: true, audit: AuditClient.route('atc-export.export.retry', target) }, ...write, schema: { params: Schemas.idParams } }, async (request) => view(s.retry(id(request))));
+    api.post('/exports/:id/retry', { config: { idempotent: true, audit: AuditClient.route('atc-export.export.retry', target) }, ...write, schema: { params: Schemas.idParams } }, async (request) => view(s.retry(id(request), request.apiKey.role)));
 
-    api.get('/exports/:id/download', { config: { audit: AuditClient.route('atc-export.export.download', target) }, ...read, schema: { params: Schemas.idParams } }, async (request) => s.download(id(request)));
+    api.get('/exports/:id/download', { config: { audit: AuditClient.route('atc-export.export.download', target) }, ...read, schema: { params: Schemas.idParams } }, async (request) => s.download(id(request), request.apiKey.role));
 
     api.delete('/exports/:id', { config: { audit: AuditClient.route('atc-export.export.delete', target) }, ...write, schema: { params: Schemas.idParams } }, async (request, reply) => {
       await s.delete(id(request));
@@ -184,6 +184,9 @@ export class ExportApi {
         '# HELP export_stored_bytes Bytes of export files currently kept in media.',
         '# TYPE export_stored_bytes gauge',
         `export_stored_bytes ${st.storedBytes}`,
+        '# HELP export_file_deletions_pending Files of deleted exports that media has not removed yet.',
+        '# TYPE export_file_deletions_pending gauge',
+        `export_file_deletions_pending ${this.jobs.owedFileCount()}`,
         '# HELP export_jobs_by_source Kept jobs per source.',
         '# TYPE export_jobs_by_source gauge',
         ...Object.entries(st.bySource).map(([src, m]) => `export_jobs_by_source{source="${label(src)}"} ${Object.values(m).reduce((a, b) => a + b, 0)}`),

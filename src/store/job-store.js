@@ -39,6 +39,10 @@ export class JobStore {
       requestCancel: db.prepare("UPDATE jobs SET cancel_requested = 1, updated_at = ? WHERE id = ? AND status = 'running'"),
       retry: db.prepare("UPDATE jobs SET status = 'queued', attempts = 0, next_run_at = NULL, cancel_requested = 0, rows = 0, bytes = 0, file_id = NULL, file_name = NULL, error_code = NULL, error = NULL, notify_status = NULL, event_status = NULL, started_at = NULL, finished_at = NULL, checkpoint_cursor = NULL, checkpoint_rows = NULL, checkpoint_bytes = NULL, checkpoint_spool = NULL, updated_at = ? WHERE id = ? AND status IN ('failed', 'cancelled')"),
       delete: db.prepare("DELETE FROM jobs WHERE id = ? AND status <> 'running'"),
+      oweFile: db.prepare('INSERT OR IGNORE INTO file_deletions (file_id, job_id, created_at) VALUES (?, ?, ?)'),
+      owedFiles: db.prepare('SELECT file_id, job_id FROM file_deletions ORDER BY created_at, file_id LIMIT ?'),
+      owedCount: db.prepare('SELECT COUNT(*) AS n FROM file_deletions'),
+      fileGone: db.prepare('DELETE FROM file_deletions WHERE file_id = ?'),
       notify: db.prepare('UPDATE jobs SET notify_status = ?, updated_at = ? WHERE id = ?'),
       event: db.prepare('UPDATE jobs SET event_status = ?, updated_at = ? WHERE id = ?'),
       purgeable: db.prepare(`SELECT ${C} FROM jobs WHERE finished_at IS NOT NULL AND finished_at < ? AND status IN ('succeeded', 'failed', 'cancelled') ORDER BY finished_at LIMIT ?`),
@@ -205,6 +209,34 @@ export class JobStore {
   /** @param {string} id */
   delete(id) {
     return Number(this.stmt.delete.run(id).changes) === 1;
+  }
+
+  /** Delete a job and note its file for removal, in one step. @param {JobRow} job @param {number} now */
+  deleteOwingFile(job, now) {
+    return this.db.transaction(() => {
+      if (!this.delete(job.id)) return false;
+      if (job.file_id) this.oweFile(job.file_id, job.id, now);
+      return true;
+    });
+  }
+
+  /** Note a media file that no job points at (any more) for removal. @param {string} fileId @param {string} jobId @param {number} now */
+  oweFile(fileId, jobId, now) {
+    this.stmt.oweFile.run(fileId, jobId, now);
+  }
+
+  /** Files still to be removed from media, oldest first. @param {number} limit @returns {{ file_id: string, job_id: string }[]} */
+  owedFiles(limit) {
+    return /** @type {any[]} */ (this.stmt.owedFiles.all(limit));
+  }
+
+  owedFileCount() {
+    return Number(/** @type {{ n: number }} */ (this.stmt.owedCount.get()).n);
+  }
+
+  /** @param {string} fileId */
+  fileGone(fileId) {
+    this.stmt.fileGone.run(fileId);
   }
 
   /** @param {string} id @param {'sent'|'failed'} status @param {number} now */

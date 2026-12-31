@@ -57,6 +57,15 @@ export class ExportService {
   }
 
   /**
+   * Personal data is for `admin` keys: to export, and to run again or download what was exported. A
+   * source that is no longer configured cannot say what it held, so it counts as personal.
+   * @param {{ personal: boolean }|undefined} source @param {string} id @param {import('../types.js').KeyRole} role
+   */
+  static #assertPersonal(source, id, role) {
+    if ((source?.personal ?? true) && role !== 'admin') throw new ExportError('FORBIDDEN', source ? `${id} holds personal data; its exports need an admin key` : `${id} is not configured any more; its exports need an admin key`);
+  }
+
+  /**
    * Everything an export request is checked against, shared by `POST /v1/exports` and schedules:
    * the source and its role rule, filters, notify, and the output options of the format.
    * @param {ExportInput} input
@@ -64,7 +73,7 @@ export class ExportService {
    */
   validate(input, role) {
     const source = this.sources.get(input.source);
-    if (source.personal && role !== 'admin') throw new ExportError('FORBIDDEN', `${source.id} holds personal data; exporting it needs an admin key`);
+    ExportService.#assertPersonal(source, source.id, role);
     if (!ExportService.FORMATS.includes(input.format)) throw new ExportError('INVALID_OPTIONS', `format must be one of ${ExportService.FORMATS.join(', ')}`);
     const filters = source.validate(input.filters);
     if (input.notifyEmail && !this.notifier.enabled) throw new ExportError('NOTIFY_DISABLED', 'completion e-mails need NOTIFY_URL and NOTIFY_API_KEY on the export service');
@@ -102,9 +111,10 @@ export class ExportService {
     throw new ExportError('INVALID_STATE', `a ${j.status} export cannot be cancelled`);
   }
 
-  /** @param {string} id */
-  retry(id) {
+  /** @param {string} id @param {import('../types.js').KeyRole} [role] */
+  retry(id, role = 'admin') {
     const j = this.get(id);
+    ExportService.#assertPersonal(this.sources.byId.get(j.source), j.source, role);
     if (!this.jobs.retry(id, this.now())) throw new ExportError('INVALID_STATE', `only failed or cancelled exports can be retried (this one is ${j.status})`);
     return this.get(id);
   }
@@ -112,19 +122,27 @@ export class ExportService {
   /**
    * Removes the job row (guarded: a job that started running meanwhile is left alone), then its media
    * file. The row goes first so that a worker claiming the job in the same instant cannot upload into a
-   * job that is being deleted; a file whose removal then fails is logged, never a dangling job.
+   * job that is being deleted. The file is noted in the same transaction and stays noted until media has
+   * removed it: when that fails now, the worker's hourly maintenance tries again.
    * @param {string} id
    */
   async delete(id) {
     const j = this.get(id);
     if (j.status === 'running') throw new ExportError('INVALID_STATE', 'cancel the running export before deleting it');
-    if (!this.jobs.delete(id)) throw new ExportError('INVALID_STATE', 'the export started running; cancel it first');
-    if (j.file_id) await this.media.delete(j.file_id).catch((err) => this.log.warn({ err, job: id, fileId: j.file_id }, 'export deleted but its media file could not be removed'));
+    if (!this.jobs.deleteOwingFile(j, this.now())) throw new ExportError('INVALID_STATE', 'the export started running; cancel it first');
+    if (!j.file_id) return;
+    try {
+      await this.media.delete(j.file_id);
+      this.jobs.fileGone(j.file_id);
+    } catch (err) {
+      this.log.warn({ err, job: id, fileId: j.file_id }, 'export deleted, its media file not yet; the hourly maintenance tries again');
+    }
   }
 
-  /** Short-lived signed URL of the export file. @param {string} id */
-  async download(id) {
+  /** Short-lived signed URL of the export file. @param {string} id @param {import('../types.js').KeyRole} [role] */
+  async download(id, role = 'admin') {
     const j = this.get(id);
+    ExportService.#assertPersonal(this.sources.byId.get(j.source), j.source, role);
     if (j.status !== 'succeeded' || !j.file_id) throw new ExportError('NO_FILE', j.status === 'succeeded' ? 'the export had no rows, so there is no file' : `a ${j.status} export has no file`);
     return this.media.url(j.file_id, this.limits.downloadTtlSec);
   }

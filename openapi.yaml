@@ -266,6 +266,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/IdempotencyKeyHeader'
       summary: Queue a failed or cancelled export again from scratch
+      description: An export of a personal-data source, or of a source that is no longer configured, needs an `admin` key.
       tags: [exports]
       responses:
         "200":
@@ -284,7 +285,7 @@ paths:
     get:
       operationId: atc-export.exports.download
       summary: Short-lived signed URL of the export file
-      description: "`DOWNLOAD_TTL_SEC` (300 s by default). `NO_FILE` (409) unless the job succeeded with at least one row (NDJSON exports with no rows store no file). Audited."
+      description: "`DOWNLOAD_TTL_SEC` (300 s by default). `NO_FILE` (409) unless the job succeeded with at least one row (NDJSON exports with no rows store no file). An export of a personal-data source, or of a source that is no longer configured, needs an `admin` key. Audited."
       tags: [exports]
       responses:
         "200":
