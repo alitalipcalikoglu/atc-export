@@ -20,7 +20,7 @@ Only sources whose `SOURCE_<NAME>_URL` and `SOURCE_<NAME>_API_KEY` are both set 
 | `atc-auth` | `GET /v1/users` | `email` | No password hashes or tokens exist in that API |
 | `atc-shortlink` | `GET /v1/links` | `q`, `tag`, `status`, `createdBy` | Click counters as of the export |
 | `atc-flags` | `GET /v1/flags` | `q`, `tag`, `kind`, `archived` | `environments` is one JSON column in CSV |
-| `atc-media` | `GET /v1/files` | – | Metadata only; never bytes or signed URLs |
+| `atc-media` | `GET /v1/files` | – | **Personal data** (file names): `admin` export keys only. Metadata, never bytes or signed URLs. Every key's files when `SOURCE_MEDIA_API_KEY` is a `read` key listed in media's `READ_ALL_KEYS`, else only its own |
 | `atc-content` | `GET /v1/namespaces/:ns/keys` | `namespace` (required), `locale` (required), `missing`, `q` | The draft value in that locale; `missing=true` lists untranslated keys |
 | `atc-payments` | `GET /v1/payments` | `status` | Contains customer e-mail addresses and metadata; treat the file like the payments themselves |
 | `atc-payments-ledger` | `GET /v1/ledger` | – | One row per charge or refund (signed minor units); shares `SOURCE_PAYMENTS_*` with `atc-payments` |

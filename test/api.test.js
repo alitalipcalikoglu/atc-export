@@ -2,6 +2,7 @@ import { AuditClient } from '@atc-web/atc-service-core/audit';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
+import { MediaFilesSource } from '../src/sources/adapters.js';
 import { ACTORS, READ_KEY, RW_KEY, UP_KEY, WRITE_KEY, as, bearer, buildApp, fakeUpstream } from './helpers.js';
 
 const json = (/** @type {import('light-my-request').Response} */ r) => JSON.parse(r.body);
@@ -183,4 +184,8 @@ test('contract: the list pages by (createdAt, id), so ids whose time part is wid
   const p1 = json(await app.inject({ url: '/v1/exports?limit=1', headers: h }));
   const p2 = json(await app.inject({ url: `/v1/exports?limit=1&cursor=${p1.nextCursor}`, headers: h }));
   assert.deepEqual([p1.items[0].id, p2.items[0].id, p2.nextCursor], [late.id, early.id, null]);
+});
+
+test('media file names count as personal data', () => {
+  assert.equal(MediaFilesSource.prototype.personal, true);
 });

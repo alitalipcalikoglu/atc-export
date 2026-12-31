@@ -151,6 +151,8 @@ export class FlagsSource extends Source {
 export class MediaFilesSource extends Source {
   get id() { return 'atc-media'; }
   get label() { return 'Media files'; }
+  /** File names are what people called their files. */
+  get personal() { return true; }
   get columns() { return ['id', 'name', 'mime', 'size', 'width', 'height', 'sha256', 'visibility', 'createdAt']; }
   listPath() { return '/v1/files'; }
   /** @param {Record<string, unknown>} f */

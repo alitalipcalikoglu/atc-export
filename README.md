@@ -51,7 +51,7 @@ npm run typecheck
 | `atc-auth` | `GET /v1/users` | `email` |
 | `atc-shortlink` | `GET /v1/links` | `q`, `tag`, `status`, `createdBy` |
 | `atc-flags` | `GET /v1/flags` | `q`, `tag`, `kind`, `archived` |
-| `atc-media` | `GET /v1/files` (metadata) | – |
+| `atc-media` | `GET /v1/files` (metadata) | – (**personal data**: file names), `admin` export keys only. `SOURCE_MEDIA_API_KEY` lists its own files only, unless it is an `admin` key there or a `read` key in media's `READ_ALL_KEYS` |
 | `atc-content` | `GET /v1/namespaces/:ns/keys` | `namespace`*, `locale`*, `missing`, `q` |
 | `atc-payments` | `GET /v1/payments` | `status` |
 | `atc-payments-ledger` | `GET /v1/ledger` | – |
